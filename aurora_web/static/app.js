@@ -80,8 +80,17 @@ class AuroraApp {
         }
     }
 
-    initFloatBuffer() {
-        this.floatBuffer = new Float32Array(this.matrixWidth * this.matrixHeight * 3);
+    initFloatBuffer(values = null) {
+        const expectedLength = this.matrixWidth * this.matrixHeight * 3;
+        const nextBuffer = new Float32Array(expectedLength);
+
+        if (Array.isArray(values) && values.length === expectedLength) {
+            nextBuffer.set(values);
+        } else if (this.floatBuffer && this.floatBuffer.length === expectedLength) {
+            nextBuffer.set(this.floatBuffer);
+        }
+
+        this.floatBuffer = nextBuffer;
     }
 
     setupCanvas() {
@@ -652,7 +661,7 @@ class AuroraApp {
             case 'config':
                 this.matrixWidth = msg.width;
                 this.matrixHeight = msg.height;
-                this.initFloatBuffer();
+                this.initFloatBuffer(msg.paint_frame);
                 this.updateCanvasSize();
                 this.updatePreviewCanvasSize();
                 document.getElementById('matrix-info').textContent =

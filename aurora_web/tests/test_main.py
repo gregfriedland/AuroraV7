@@ -309,6 +309,30 @@ class TestFastAPIEndpoints:
         assert "drawers" in data
 
 
+class TestPaintWebSocketState:
+    """Tests for preserving paint state across browser reconnects."""
+
+    def test_initial_config_includes_existing_paint_frame(self):
+        """A reconnecting paint client should hydrate from the server frame."""
+        from aurora_web.core.drawer_manager import DrawerManager
+        from aurora_web.main import InitialWebSocketConfigBuilder
+
+        frame = np.zeros((18, 32, 3), dtype=np.uint8)
+        frame[4, 5] = [10, 20, 30]
+        manager = DrawerManager(32, 18)
+        manager.set_mode("paint")
+
+        init_msg = InitialWebSocketConfigBuilder.build(
+            {"width": 32, "height": 18},
+            manager,
+            frame,
+        )
+
+        assert init_msg["type"] == "config"
+        assert init_msg["mode"] == "paint"
+        assert init_msg["paint_frame"][((4 * 32) + 5) * 3:((4 * 32) + 5) * 3 + 3] == [10, 20, 30]
+
+
 class TestBroadcast:
     """Tests for WebSocket broadcast helper."""
 

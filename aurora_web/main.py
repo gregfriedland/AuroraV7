@@ -254,6 +254,33 @@ class SavedStateStore:
         return name.strip()
 
 
+class InitialWebSocketConfigBuilder:
+    """Builds the startup payload sent to a newly connected browser."""
+
+    @staticmethod
+    def build(matrix_cfg: dict, manager: DrawerManager | None, frame: np.ndarray | None) -> dict:
+        width = matrix_cfg.get("width", 32)
+        height = matrix_cfg.get("height", 18)
+
+        init_msg = {
+            "type": "config",
+            "width": width,
+            "height": height,
+        }
+
+        if manager:
+            init_msg["mode"] = manager.mode
+            init_msg["drawers"] = manager.get_drawer_list()
+            init_msg["active_drawer"] = manager.active_drawer.name if manager.active_drawer else None
+            init_msg["palette_index"] = manager.current_palette_index
+            init_msg["palette_count"] = Palette.curated_count()
+
+        if frame is not None and frame.shape == (height, width, 3):
+            init_msg["paint_frame"] = frame.astype(np.uint8, copy=False).reshape(-1).tolist()
+
+        return init_msg
+
+
 # Global state
 config: dict = {}
 serial_manager: OutputManager | None = None
@@ -633,21 +660,10 @@ async def websocket_endpoint(websocket: WebSocket):
     height = matrix_cfg.get("height", 18)
     expected_size = width * height * 3
 
-    # Send initial config
-    init_msg = {
-        "type": "config",
-        "width": width,
-        "height": height,
-    }
+    async with browser_frame_lock:
+        paint_frame = browser_frame.copy() if browser_frame is not None else None
 
-    # Add drawer info
-    if drawer_manager:
-        init_msg["mode"] = drawer_manager.mode
-        init_msg["drawers"] = drawer_manager.get_drawer_list()
-        init_msg["active_drawer"] = drawer_manager.active_drawer.name if drawer_manager.active_drawer else None
-        init_msg["palette_index"] = drawer_manager.current_palette_index
-        init_msg["palette_count"] = Palette.curated_count()
-
+    init_msg = InitialWebSocketConfigBuilder.build(matrix_cfg, drawer_manager, paint_frame)
     await websocket.send_text(json.dumps(init_msg))
 
     try:
