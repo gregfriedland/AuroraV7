@@ -131,6 +131,64 @@ class TestDrawerManager:
 
         np.testing.assert_array_equal(second, first)
 
+    def test_saved_seed_and_settings_replay_alien_blob_first_frame(self):
+        """Saved AlienBlob state should replay seed and settings deterministically."""
+        manager = DrawerManager(32, 18)
+        manager.register_drawer(AlienBlobDrawer(32, 18))
+        manager.set_active_drawer("AlienBlob")
+        manager.set_mode("pattern")
+
+        saved = manager.randomize_active(seed=42)
+        saved_settings = {
+            key: info["value"]
+            for key, info in saved["settings"].items()
+        }
+        saved_palette = saved["palette_index"]
+        first = manager.get_frame(None)
+
+        manager.randomize_active(seed=7)
+        manager.get_frame(None)
+
+        manager.randomize_active(seed=42)
+        manager.update_drawer_settings(saved_settings)
+        manager.current_palette_index = saved_palette
+        manager.palette.set_curated(saved_palette)
+        manager.restart_pattern_clock()
+        second = manager.get_frame(None)
+
+        np.testing.assert_array_equal(second, first)
+
+    def test_missing_saved_seed_derives_replayable_alien_blob_first_frame(self):
+        """Old AlienBlob saves without seed metadata should still replay."""
+        settings = {"speed": 52, "colorSpeed": 25, "detail": 3, "zoom": 75}
+        palette_index = 180
+        seed = DrawerManager.seed_for_pattern_state(
+            "AlienBlob",
+            settings,
+            palette_index,
+        )
+
+        manager = DrawerManager(32, 18)
+        manager.register_drawer(AlienBlobDrawer(32, 18))
+        manager.set_active_drawer("AlienBlob")
+        manager.set_mode("pattern")
+
+        def load_saved_state():
+            manager.set_active_drawer("AlienBlob")
+            manager.randomize_active(seed)
+            manager.update_drawer_settings(settings)
+            manager.current_palette_index = palette_index
+            manager.palette.set_curated(palette_index)
+            manager.restart_pattern_clock()
+            return manager.get_frame(None)
+
+        first = load_saved_state()
+        manager.randomize_active(999)
+        manager.get_frame(None)
+        second = load_saved_state()
+
+        np.testing.assert_array_equal(second, first)
+
     def test_set_palette_colors(self):
         """set_palette_colors should update palette."""
         manager = DrawerManager(32, 18)

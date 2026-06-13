@@ -710,16 +710,24 @@ async def websocket_endpoint(websocket: WebSocket):
                         if drawer_name:
                             drawer_manager.set_active_drawer(drawer_name)
 
+                        settings = msg.get("settings", {})
+                        palette_index = msg.get("palette_index")
                         seed = msg.get("seed")
-                        if seed is not None and drawer_manager.active_drawer:
+                        if seed is None:
+                            seed = drawer_manager.seed_for_pattern_state(
+                                drawer_name,
+                                settings,
+                                int(palette_index) if palette_index is not None else None,
+                            )
+                        seed = int(seed)
+                        if drawer_manager.active_drawer:
                             drawer_manager.randomize_active(int(seed))
 
-                        settings = msg.get("settings", {})
                         if settings:
                             drawer_manager.update_drawer_settings(settings)
 
-                        if msg.get("palette_index") is not None:
-                            palette_index = int(msg.get("palette_index", 0))
+                        if palette_index is not None:
+                            palette_index = int(palette_index)
                             drawer_manager.current_palette_index = palette_index % Palette.curated_count()
                             drawer_manager.palette.set_curated(drawer_manager.current_palette_index)
 

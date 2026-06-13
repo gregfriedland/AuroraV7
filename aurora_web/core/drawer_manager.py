@@ -1,7 +1,9 @@
 """Drawer manager for mode switching and drawer orchestration."""
 
+import json
 import random
 import time
+import zlib
 import numpy as np
 from scipy.stats import entropy
 
@@ -291,6 +293,21 @@ class DrawerManager:
         finally:
             random.setstate(py_state)
             np.random.set_state(np_state)
+
+    @staticmethod
+    def seed_for_pattern_state(
+        drawer_name: str | None,
+        settings: dict | None,
+        palette_index: int | None,
+    ) -> int:
+        """Derive a stable seed for saved pattern states without seed metadata."""
+        payload = {
+            "drawer": drawer_name or "",
+            "settings": settings or {},
+            "palette_index": palette_index,
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return zlib.crc32(encoded) & 0xFFFFFFFF
 
     def _randomize_active_unseeded(self) -> dict:
         self.active_drawer.randomize_settings()

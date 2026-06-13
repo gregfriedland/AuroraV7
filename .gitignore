@@ -3,6 +3,7 @@ deps
 aurora
 *.sublime-*
 .claude
+.serena/
 __pycache__/
 *.pyc
 .pytest_cache/

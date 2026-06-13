@@ -793,8 +793,12 @@ class AuroraApp {
     }
 
     buildSaveMetadata() {
-        if (this.getCurrentTab() !== 'pattern' || this.lastRandomizeSeed === null) {
+        if (this.getCurrentTab() !== 'pattern') {
             return {};
+        }
+        if (this.lastRandomizeSeed === null) {
+            this.lastRandomizeSeed = this.nextRandomizeSeed;
+            this.nextRandomizeSeed += 1;
         }
         return { randomize_seed: this.lastRandomizeSeed };
     }
@@ -941,13 +945,29 @@ class AuroraApp {
         if (item.tab === 'paint') {
             this.loadPaintState(item.payload);
         } else if (item.tab === 'pattern') {
-            if (item.metadata?.randomize_seed !== undefined) {
-                this.lastRandomizeSeed = item.metadata.randomize_seed;
+            const metadata = item.metadata || {};
+            if (metadata.randomize_seed === undefined) {
+                metadata.randomize_seed = this.seedForSavedPattern(item);
             }
-            this.loadPatternState(item.payload, item.metadata || {});
+            this.lastRandomizeSeed = metadata.randomize_seed;
+            this.loadPatternState(item.payload, metadata);
         } else if (item.tab === 'code') {
             this.loadCodeState(item.payload);
         }
+    }
+
+    seedForSavedPattern(item) {
+        const key = JSON.stringify({
+            id: item.id || '',
+            name: item.name || '',
+            payload: item.payload || {},
+        });
+        let hash = 2166136261;
+        for (let i = 0; i < key.length; i += 1) {
+            hash ^= key.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        return hash >>> 0;
     }
 
     loadPaintState(payload) {
