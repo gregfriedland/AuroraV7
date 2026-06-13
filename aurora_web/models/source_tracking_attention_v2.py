@@ -281,6 +281,9 @@ if HAVE_TORCH:
             onset_weight: float = 0.5,
             offset_weight: float = 0.5,
             identity_weight: float = 0.1,
+            activity_pos_weight: float = 1.0,
+            onset_pos_weight: float = 1.0,
+            offset_pos_weight: float = 1.0,
         ):
             super().__init__()
             self.activity_weight = activity_weight
@@ -288,6 +291,9 @@ if HAVE_TORCH:
             self.onset_weight = onset_weight
             self.offset_weight = offset_weight
             self.identity_weight = identity_weight
+            self.activity_pos_weight = activity_pos_weight
+            self.onset_pos_weight = onset_pos_weight
+            self.offset_pos_weight = offset_pos_weight
 
         def forward(self, output, target):
             activity = target["activity"].float()
@@ -301,7 +307,8 @@ if HAVE_TORCH:
 
             losses = {}
             losses["activity"] = F.binary_cross_entropy_with_logits(
-                aligned["activity_logits"], activity)
+                aligned["activity_logits"], activity,
+                pos_weight=self._pos_weight(activity, self.activity_pos_weight))
             active = activity > 0.5
             if active.any():
                 losses["family"] = F.cross_entropy(
@@ -309,9 +316,11 @@ if HAVE_TORCH:
             else:
                 losses["family"] = aligned["family_logits"].sum() * 0.0
             losses["onset"] = F.binary_cross_entropy_with_logits(
-                aligned["onset_logits"], onset)
+                aligned["onset_logits"], onset,
+                pos_weight=self._pos_weight(onset, self.onset_pos_weight))
             losses["offset"] = F.binary_cross_entropy_with_logits(
-                aligned["offset_logits"], offset)
+                aligned["offset_logits"], offset,
+                pos_weight=self._pos_weight(offset, self.offset_pos_weight))
             if identity_target is not None and active.any():
                 losses["identity"] = F.mse_loss(
                     F.normalize(aligned["identity"][active], dim=-1),
@@ -327,6 +336,9 @@ if HAVE_TORCH:
                      + self.identity_weight * losses["identity"])
             losses["total"] = total
             return losses
+
+        def _pos_weight(self, target, value):
+            return torch.full((target.shape[-1],), float(value), device=target.device)
 
         def _assign(self, output, activity, family):
             probs = torch.sigmoid(output["activity_logits"]).detach().cpu().numpy()
