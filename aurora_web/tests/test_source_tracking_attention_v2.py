@@ -40,6 +40,7 @@ class TestAttentionSourceTrackersV2:
         assert out["activity_logits"].shape == (2, 3)
         assert out["family_logits"].shape == (2, 3, 9)
         assert out["identity"].shape == (2, 3, 8)
+        assert out["source_id_logits"].shape == (2, 3, 3)
         assert out["onset_logits"].shape == (2, 3)
         assert out["offset_logits"].shape == (2, 3)
         assert out["confidence_logits"].shape == (2, 3)
@@ -61,6 +62,7 @@ class TestAttentionSourceTrackersV2:
         assert out["activity_logits"].shape == (2, 3)
         assert out["family_logits"].shape == (2, 3, 9)
         assert out["identity"].shape == (2, 3, 8)
+        assert out["source_id_logits"].shape == (2, 3, 3)
 
     def test_slot_attention_transformer_output_shapes(self):
         config = SlotAttentionTransformerConfigV2(
@@ -79,3 +81,4 @@ class TestAttentionSourceTrackersV2:
         assert out["activity_logits"].shape == (2, 3)
         assert out["family_logits"].shape == (2, 3, 9)
         assert out["identity"].shape == (2, 3, 8)
+        assert out["source_id_logits"].shape == (2, 3, 3)

@@ -70,6 +70,7 @@ if HAVE_TORCH:
             self.activity = nn.Linear(d, 1)
             self.family = nn.Linear(d, config.n_families)
             self.identity = nn.Linear(d, config.identity_dim)
+            self.source_id = nn.Linear(d, config.max_sources)
             self.onset = nn.Linear(d, 1)
             self.offset = nn.Linear(d, 1)
             self.confidence = nn.Linear(d, 1)
@@ -79,6 +80,7 @@ if HAVE_TORCH:
                 "activity_logits": self.activity(slots).squeeze(-1),
                 "family_logits": self.family(slots),
                 "identity": self.identity(slots),
+                "source_id_logits": self.source_id(slots),
                 "onset_logits": self.onset(slots).squeeze(-1),
                 "offset_logits": self.offset(slots).squeeze(-1),
                 "confidence_logits": self.confidence(slots).squeeze(-1),
@@ -280,10 +282,15 @@ if HAVE_TORCH:
             family_weight: float = 1.0,
             onset_weight: float = 0.5,
             offset_weight: float = 0.5,
-            identity_weight: float = 0.1,
+            identity_weight: float = 0.02,
+            source_id_weight: float = 0.5,
+            temporal_identity_weight: float = 0.25,
+            contrastive_identity_weight: float = 0.25,
             activity_pos_weight: float = 1.0,
             onset_pos_weight: float = 1.0,
             offset_pos_weight: float = 1.0,
+            family_class_weight=None,
+            contrastive_margin: float = 0.5,
         ):
             super().__init__()
             self.activity_weight = activity_weight
@@ -291,13 +298,25 @@ if HAVE_TORCH:
             self.onset_weight = onset_weight
             self.offset_weight = offset_weight
             self.identity_weight = identity_weight
+            self.source_id_weight = source_id_weight
+            self.temporal_identity_weight = temporal_identity_weight
+            self.contrastive_identity_weight = contrastive_identity_weight
             self.activity_pos_weight = activity_pos_weight
             self.onset_pos_weight = onset_pos_weight
             self.offset_pos_weight = offset_pos_weight
+            self.contrastive_margin = contrastive_margin
+            if family_class_weight is None:
+                self.register_buffer("family_class_weight", None)
+            else:
+                self.register_buffer(
+                    "family_class_weight",
+                    torch.as_tensor(family_class_weight, dtype=torch.float32),
+                )
 
         def forward(self, output, target):
             activity = target["activity"].float()
             family = target["family"].long()
+            source_id = target.get("source_id")
             onset = target["onset"].float()
             offset = target["offset"].float()
             identity_target = target.get("identity")
@@ -312,9 +331,17 @@ if HAVE_TORCH:
             active = activity > 0.5
             if active.any():
                 losses["family"] = F.cross_entropy(
-                    aligned["family_logits"][active], family[active])
+                    aligned["family_logits"][active], family[active],
+                    weight=self.family_class_weight)
             else:
                 losses["family"] = aligned["family_logits"].sum() * 0.0
+            if source_id is not None and active.any():
+                losses["source_id"] = F.cross_entropy(
+                    aligned["source_id_logits"][active],
+                    source_id.long()[active],
+                )
+            else:
+                losses["source_id"] = aligned["source_id_logits"].sum() * 0.0
             losses["onset"] = F.binary_cross_entropy_with_logits(
                 aligned["onset_logits"], onset,
                 pos_weight=self._pos_weight(onset, self.onset_pos_weight))
@@ -331,14 +358,80 @@ if HAVE_TORCH:
 
             total = (self.activity_weight * losses["activity"]
                      + self.family_weight * losses["family"]
+                     + self.source_id_weight * losses["source_id"]
                      + self.onset_weight * losses["onset"]
                      + self.offset_weight * losses["offset"]
                      + self.identity_weight * losses["identity"])
             losses["total"] = total
             return losses
 
+        def sequence_losses(self, output, target, sequence_shape):
+            """Losses over adjacent frames after slot/source alignment."""
+            batch_size, sequence_length = sequence_shape
+            base = self.forward(output, target)
+            assignments = self._assign(
+                output,
+                target["activity"].float(),
+                target["family"].long(),
+            )
+            aligned = self._align_output(output, assignments)
+            identity = F.normalize(aligned["identity"], dim=-1).reshape(
+                batch_size, sequence_length,
+                target["activity"].shape[1], -1)
+            activity = target["activity"].float().reshape(
+                batch_size, sequence_length, target["activity"].shape[1])
+            source_id = target["source_id"].long().reshape(
+                batch_size, sequence_length, target["activity"].shape[1])
+            temporal = self._temporal_identity_loss(identity, activity, source_id)
+            contrastive = self._contrastive_identity_loss(identity, activity, source_id)
+            base["temporal_identity"] = temporal
+            base["contrastive_identity"] = contrastive
+            base["total"] = (
+                base["total"]
+                + self.temporal_identity_weight * temporal
+                + self.contrastive_identity_weight * contrastive
+            )
+            return base
+
         def _pos_weight(self, target, value):
             return torch.full((target.shape[-1],), float(value), device=target.device)
+
+        def _temporal_identity_loss(self, identity, activity, source_id):
+            losses = []
+            for t in range(identity.shape[1] - 1):
+                active = torch.logical_and(activity[:, t] > 0.5, activity[:, t + 1] > 0.5)
+                same_id = source_id[:, t] == source_id[:, t + 1]
+                mask = torch.logical_and(active, same_id)
+                if mask.any():
+                    losses.append(F.mse_loss(identity[:, t][mask], identity[:, t + 1][mask]))
+            if not losses:
+                return identity.sum() * 0.0
+            return torch.stack(losses).mean()
+
+        def _contrastive_identity_loss(self, identity, activity, source_id):
+            pull_terms = []
+            push_terms = []
+            for b in range(identity.shape[0]):
+                active = activity[b] > 0.5
+                if not active.any():
+                    continue
+                vectors = identity[b][active]
+                ids = source_id[b][active]
+                if len(vectors) < 2:
+                    continue
+                sim = vectors @ vectors.T
+                same = ids[:, None] == ids[None, :]
+                eye = torch.eye(len(vectors), dtype=torch.bool, device=vectors.device)
+                same = torch.logical_and(same, ~eye)
+                different = torch.logical_and(~same, ~eye)
+                if same.any():
+                    pull_terms.append((1.0 - sim[same]).mean())
+                if different.any():
+                    push_terms.append(F.relu(sim[different] - self.contrastive_margin).mean())
+            terms = pull_terms + push_terms
+            if not terms:
+                return identity.sum() * 0.0
+            return torch.stack(terms).mean()
 
         def _assign(self, output, activity, family):
             probs = torch.sigmoid(output["activity_logits"]).detach().cpu().numpy()

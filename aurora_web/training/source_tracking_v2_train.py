@@ -49,21 +49,25 @@ class SourceTrackingTrainingConfigV2:
     model: str = "dual_path"
     seed: int = 7
     epochs: int = 2
-    train_examples: int = 14
-    validation_examples: int = 7
-    test_examples: int = 7
-    train_frames_per_example: int = 24
-    eval_frames_per_example: int = 96
+    train_examples: int = 140
+    validation_examples: int = 35
+    test_examples: int = 35
+    sequence_length: int = 8
+    train_sequences_per_example: int = 1
+    eval_sequences_per_example: int = 1
     batch_size: int = 4
     learning_rate: float = 3e-4
-    activity_pos_weight: float = 6.0
+    activity_pos_weight: float = 2.0
     onset_pos_weight: float = 4.0
     offset_pos_weight: float = 4.0
+    temporal_identity_weight: float = 0.25
+    contrastive_identity_weight: float = 0.25
+    source_id_weight: float = 1.0
     duration_s: float = 30.0
     context_seconds: float = 30.0
     max_sources: int = 5
     identity_dim: int = 8
-    model_dim: int = 32
+    model_dim: int = 64
     heads: int = 4
     chunk_size: int = 128
     chunk_hop: int = 64
@@ -151,8 +155,8 @@ class SourceTrackingFeatureExtractorV2:
         return SourceTrackingFeatureCacheV2(example=example, frames=frames)
 
 
-class SourceTrackingFrameSamplerV2:
-    """Choose deterministic active and inactive label frames."""
+class SourceTrackingSequenceSamplerV2:
+    """Choose deterministic contiguous label-frame sequences."""
 
     def __init__(self, seed: int):
         self.seed = seed
@@ -161,8 +165,9 @@ class SourceTrackingFrameSamplerV2:
         self,
         labels: SourceLabelFramesV2,
         count: int,
+        sequence_length: int,
         salt: int,
-    ) -> np.ndarray:
+    ) -> list[np.ndarray]:
         rng = np.random.default_rng(self.seed + salt)
         interesting = np.where(
             np.logical_or.reduce((
@@ -171,28 +176,18 @@ class SourceTrackingFrameSamplerV2:
                 labels.offset.any(axis=1),
             ))
         )[0]
-        inactive = np.where(~labels.active.any(axis=1))[0]
-        n_interesting = min(len(interesting), max(1, int(round(count * 0.75))))
-        n_inactive = max(0, count - n_interesting)
-        selected = []
-        selected.extend(self._choice(rng, interesting, n_interesting))
-        selected.extend(self._choice(rng, inactive, n_inactive))
-        if len(selected) < count:
-            all_frames = np.arange(labels.active.shape[0])
-            selected.extend(self._choice(rng, all_frames, count - len(selected)))
-        return np.array(sorted(selected[:count]), dtype=np.int64)
-
-    def _choice(
-        self,
-        rng: np.random.Generator,
-        values: np.ndarray,
-        count: int,
-    ) -> list[int]:
-        if count <= 0 or len(values) == 0:
-            return []
-        replace = len(values) < count
-        return [int(v) for v in rng.choice(values, size=count, replace=replace)]
-
+        sequences = []
+        max_start = max(0, labels.active.shape[0] - sequence_length)
+        for i in range(count):
+            use_interesting = len(interesting) > 0 and (i == 0 or rng.random() < 0.75)
+            if use_interesting:
+                anchor = int(rng.choice(interesting))
+                start = anchor - int(rng.integers(0, sequence_length))
+            else:
+                start = int(rng.integers(0, max_start + 1))
+            start = max(0, min(max_start, start))
+            sequences.append(np.arange(start, start + sequence_length, dtype=np.int64))
+        return sequences
 
 class SourceTrackingBatchBuilderV2:
     """Build tensors for frame-endpoint training."""
@@ -233,6 +228,10 @@ class SourceTrackingBatchBuilderV2:
             (len(items), self.config.max_sources, self.config.identity_dim),
             dtype=np.float32,
         )
+        source_id = np.zeros(
+            (len(items), self.config.max_sources),
+            dtype=np.int64,
+        )
         previous_activity = np.zeros_like(activity)
         previous_family_logits = np.zeros(
             (len(items), self.config.max_sources, self.n_families),
@@ -246,6 +245,7 @@ class SourceTrackingBatchBuilderV2:
             labels = cache.example.labels
             activity[row] = labels.active[frame_idx]
             family[row] = np.maximum(labels.family[frame_idx], 0)
+            source_id[row] = np.maximum(labels.source_id[frame_idx], 0)
             onset[row] = labels.onset[frame_idx]
             offset[row] = labels.offset[frame_idx]
             self._fill_identity(identity[row], labels.source_id[frame_idx])
@@ -270,6 +270,7 @@ class SourceTrackingBatchBuilderV2:
             "target": {
                 "activity": torch.as_tensor(activity, device=self.device),
                 "family": torch.as_tensor(family, device=self.device),
+                "source_id": torch.as_tensor(source_id, device=self.device),
                 "onset": torch.as_tensor(onset, device=self.device),
                 "offset": torch.as_tensor(offset, device=self.device),
                 "identity": torch.as_tensor(identity, device=self.device),
@@ -330,6 +331,8 @@ class SourceTrackingTrainerV2:
                 "Install the source-tracking optional dependency or torch."
             )
         self.config = config
+        torch.manual_seed(config.seed)
+        np.random.seed(config.seed)
         self.dataset = SourceTrackingDatasetV2(SourceTrackingDatasetConfigV2(
             duration_s=config.duration_s,
             max_sources=config.max_sources,
@@ -343,24 +346,19 @@ class SourceTrackingTrainerV2:
             n_families=self.n_families,
             identity_dim=config.identity_dim,
         )
-        self.sampler = SourceTrackingFrameSamplerV2(config.seed)
+        self.sampler = SourceTrackingSequenceSamplerV2(config.seed)
         self.batch_builder = SourceTrackingBatchBuilderV2(
             config, self.n_families, self.device)
         self.metric = SourceTrackingLabelMetricsV2()
         self.model = self._build_model().to(self.device)
-        self.loss_fn = SourceTrackingHungarianLossV2(
-            activity_pos_weight=config.activity_pos_weight,
-            onset_pos_weight=config.onset_pos_weight,
-            offset_pos_weight=config.offset_pos_weight,
-        )
+        self.loss_fn = None
         self.optimizer = torch.optim.AdamW(
             self.model.parameters(), lr=config.learning_rate)
 
     def run(self) -> dict[str, object]:
-        torch.manual_seed(self.config.seed)
-        np.random.seed(self.config.seed)
         output_dir = self._make_output_dir()
         splits = self._build_splits()
+        self.loss_fn = self._build_loss_fn(splits["train"])
 
         history = []
         for epoch in range(self.config.epochs):
@@ -374,6 +372,8 @@ class SourceTrackingTrainerV2:
             history.append(row)
             print(json.dumps(row, sort_keys=True), flush=True)
 
+        best_threshold = self._tune_activity_threshold(splits["validation"])
+        self.metric = SourceTrackingLabelMetricsV2(best_threshold)
         final_metrics = {
             "train": self.evaluate(splits["train"], "train"),
             "validation": self.evaluate(splits["validation"], "validation"),
@@ -383,9 +383,11 @@ class SourceTrackingTrainerV2:
             "config": asdict(self.config),
             "context_frames": self.batch_builder.context_frames,
             "families": self.dataset.FAMILY_NAMES,
+            "family_class_weight": self._family_class_weight_payload(),
             "model_parameters": self._count_parameters(),
             "device": str(self.device),
             "torch_version": torch.__version__,
+            "activity_threshold": best_threshold,
             "history": history,
             "metrics": final_metrics,
         }
@@ -398,23 +400,36 @@ class SourceTrackingTrainerV2:
         self,
         caches: Sequence[SourceTrackingFeatureCacheV2],
         split: str,
-    ) -> dict[str, float]:
+    ) -> dict[str, object]:
         self.model.eval()
         metrics: list[SourceTrackingMetricsV2] = []
         losses = []
+        by_suite: dict[str, dict[str, list]] = {}
         with torch.no_grad():
             for cache_idx, cache in enumerate(caches):
-                indices = self.sampler.sample(
+                sequences = self.sampler.sample(
                     cache.example.labels,
-                    self.config.eval_frames_per_example,
+                    self.config.eval_sequences_per_example,
+                    self.config.sequence_length,
                     salt=self._split_salt(split) + cache_idx,
                 )
-                predictions, loss = self._predict_indices(cache, indices)
-                labels = self.batch_builder.subset_labels(
-                    cache.example.labels, indices)
-                metrics.append(self.metric.evaluate(labels, predictions))
-                losses.append(loss)
-        return self._summarize_metrics(metrics, losses)
+                for indices in sequences:
+                    predictions, loss = self._predict_indices(cache, indices)
+                    labels = self.batch_builder.subset_labels(
+                        cache.example.labels, indices)
+                    suite_metric = self.metric.evaluate(labels, predictions)
+                    metrics.append(suite_metric)
+                    losses.append(loss)
+                    suite_bucket = by_suite.setdefault(
+                        cache.example.suite, {"metrics": [], "losses": []})
+                    suite_bucket["metrics"].append(suite_metric)
+                    suite_bucket["losses"].append(loss)
+        summary = self._summarize_metrics(metrics, losses)
+        summary["by_suite"] = {
+            suite: self._summarize_metrics(bucket["metrics"], bucket["losses"])
+            for suite, bucket in sorted(by_suite.items())
+        }
+        return summary
 
     def _train_epoch(
         self,
@@ -422,13 +437,18 @@ class SourceTrackingTrainerV2:
         epoch: int,
     ) -> float:
         self.model.train()
-        items = self._training_items(caches, epoch)
+        sequences = self._training_sequences(caches, epoch)
         rng = np.random.default_rng(self.config.seed + 10_000 + epoch)
-        rng.shuffle(items)
+        rng.shuffle(sequences)
         losses = []
-        for start in range(0, len(items), self.config.batch_size):
-            batch_items = items[start:start + self.config.batch_size]
-            batch = self.batch_builder.build(batch_items)
+        for start in range(0, len(sequences), self.config.batch_size):
+            batch_sequences = sequences[start:start + self.config.batch_size]
+            flat_items = [
+                (cache, int(frame_idx))
+                for cache, indices in batch_sequences
+                for frame_idx in indices
+            ]
+            batch = self.batch_builder.build(flat_items)
             self.optimizer.zero_grad(set_to_none=True)
             output = self.model(
                 batch["frames"],
@@ -437,7 +457,11 @@ class SourceTrackingTrainerV2:
                 previous_identity=batch["previous_identity"],
                 previous_confidence=batch["previous_confidence"],
             )
-            loss_parts = self.loss_fn(output, batch["target"])
+            loss_parts = self.loss_fn.sequence_losses(
+                output,
+                batch["target"],
+                (len(batch_sequences), self.config.sequence_length),
+            )
             loss_parts["total"].backward()
             self.optimizer.step()
             losses.append(float(loss_parts["total"].detach().cpu()))
@@ -471,8 +495,14 @@ class SourceTrackingTrainerV2:
             family = output["family_logits"].detach().argmax(dim=-1).cpu().numpy()
             onset = torch.sigmoid(output["onset_logits"]).detach().cpu().numpy()
             offset = torch.sigmoid(output["offset_logits"]).detach().cpu().numpy()
-            identity = output["identity"].detach().cpu().numpy()
-            pred_source_id = np.argmax(identity, axis=-1).astype(np.int32)
+            pred_source_id = (
+                output["source_id_logits"]
+                .detach()
+                .argmax(dim=-1)
+                .cpu()
+                .numpy()
+                .astype(np.int32)
+            )
             pred_source_id[activity <= self.metric.activity_threshold] = -1
             activities.append(activity.astype(np.float32))
             families.append(family.astype(np.int32))
@@ -490,20 +520,21 @@ class SourceTrackingTrainerV2:
             float(np.mean(losses)) if losses else 0.0,
         )
 
-    def _training_items(
+    def _training_sequences(
         self,
         caches: Sequence[SourceTrackingFeatureCacheV2],
         epoch: int,
-    ) -> list[tuple[SourceTrackingFeatureCacheV2, int]]:
-        items = []
+    ) -> list[tuple[SourceTrackingFeatureCacheV2, np.ndarray]]:
+        sequences = []
         for cache_idx, cache in enumerate(caches):
-            indices = self.sampler.sample(
+            sampled = self.sampler.sample(
                 cache.example.labels,
-                self.config.train_frames_per_example,
+                self.config.train_sequences_per_example,
+                self.config.sequence_length,
                 salt=epoch * 1_000 + cache_idx,
             )
-            items.extend((cache, int(i)) for i in indices)
-        return items
+            sequences.extend((cache, indices) for indices in sampled)
+        return sequences
 
     def _build_splits(self) -> dict[str, list[SourceTrackingFeatureCacheV2]]:
         counts = {
@@ -516,6 +547,68 @@ class SourceTrackingTrainerV2:
             examples = self.example_factory.build_split(split, count)
             splits[split] = [self.extractor.extract(example) for example in examples]
         return splits
+
+    def _build_loss_fn(
+        self,
+        train_caches: Sequence[SourceTrackingFeatureCacheV2],
+    ):
+        family_weights = self._family_class_weights(train_caches)
+        return SourceTrackingHungarianLossV2(
+            activity_pos_weight=self.config.activity_pos_weight,
+            onset_pos_weight=self.config.onset_pos_weight,
+            offset_pos_weight=self.config.offset_pos_weight,
+            temporal_identity_weight=self.config.temporal_identity_weight,
+            contrastive_identity_weight=self.config.contrastive_identity_weight,
+            source_id_weight=self.config.source_id_weight,
+            family_class_weight=family_weights,
+        ).to(self.device)
+
+    def _family_class_weights(
+        self,
+        train_caches: Sequence[SourceTrackingFeatureCacheV2],
+    ) -> np.ndarray:
+        counts = np.ones(self.n_families, dtype=np.float32)
+        for cache in train_caches:
+            labels = cache.example.labels
+            families = labels.family[labels.active > 0.5]
+            for family in families:
+                if family >= 0:
+                    counts[int(family)] += 1.0
+        weights = counts.sum() / (len(counts) * counts)
+        weights = weights / np.mean(weights)
+        return np.clip(weights, 0.25, 4.0).astype(np.float32)
+
+    def _family_class_weight_payload(self) -> list[float]:
+        if self.loss_fn is None or self.loss_fn.family_class_weight is None:
+            return []
+        return [
+            float(v)
+            for v in self.loss_fn.family_class_weight.detach().cpu().numpy().tolist()
+        ]
+
+    def _tune_activity_threshold(
+        self,
+        validation_caches: Sequence[SourceTrackingFeatureCacheV2],
+    ) -> float:
+        original_metric = self.metric
+        best_threshold = original_metric.activity_threshold
+        best_score = -float("inf")
+        for threshold in np.linspace(0.2, 0.8, 13):
+            self.metric = SourceTrackingLabelMetricsV2(float(threshold))
+            metrics = self.evaluate(validation_caches, "validation")
+            activity_f1 = float(metrics["activity_f1"])
+            source_count_accuracy = float(metrics["source_count_accuracy"])
+            track_purity = float(metrics["track_purity"])
+            score = (
+                2.0 * activity_f1
+                + source_count_accuracy
+                + (0.1 * track_purity if activity_f1 >= 0.2 else 0.0)
+            )
+            if score > best_score:
+                best_score = score
+                best_threshold = float(threshold)
+        self.metric = original_metric
+        return best_threshold
 
     def _build_model(self):
         common = {
@@ -610,10 +703,12 @@ class SourceTrackingTrainingCliV2:
                             default=SourceTrackingTrainingConfigV2.validation_examples)
         parser.add_argument("--test-examples", type=int,
                             default=SourceTrackingTrainingConfigV2.test_examples)
-        parser.add_argument("--train-frames-per-example", type=int,
-                            default=SourceTrackingTrainingConfigV2.train_frames_per_example)
-        parser.add_argument("--eval-frames-per-example", type=int,
-                            default=SourceTrackingTrainingConfigV2.eval_frames_per_example)
+        parser.add_argument("--sequence-length", type=int,
+                            default=SourceTrackingTrainingConfigV2.sequence_length)
+        parser.add_argument("--train-sequences-per-example", type=int,
+                            default=SourceTrackingTrainingConfigV2.train_sequences_per_example)
+        parser.add_argument("--eval-sequences-per-example", type=int,
+                            default=SourceTrackingTrainingConfigV2.eval_sequences_per_example)
         parser.add_argument("--batch-size", type=int,
                             default=SourceTrackingTrainingConfigV2.batch_size)
         parser.add_argument("--learning-rate", type=float,
@@ -624,6 +719,12 @@ class SourceTrackingTrainingCliV2:
                             default=SourceTrackingTrainingConfigV2.onset_pos_weight)
         parser.add_argument("--offset-pos-weight", type=float,
                             default=SourceTrackingTrainingConfigV2.offset_pos_weight)
+        parser.add_argument("--temporal-identity-weight", type=float,
+                            default=SourceTrackingTrainingConfigV2.temporal_identity_weight)
+        parser.add_argument("--contrastive-identity-weight", type=float,
+                            default=SourceTrackingTrainingConfigV2.contrastive_identity_weight)
+        parser.add_argument("--source-id-weight", type=float,
+                            default=SourceTrackingTrainingConfigV2.source_id_weight)
         parser.add_argument("--duration-s", type=float,
                             default=SourceTrackingTrainingConfigV2.duration_s)
         parser.add_argument("--context-seconds", type=float,
