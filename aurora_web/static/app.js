@@ -89,8 +89,8 @@ class AuroraApp {
 
     updateCanvasSize() {
         const container = document.getElementById('canvas-container');
-        const maxWidth = container.clientWidth * 0.94;
-        const maxHeight = container.clientHeight * 0.94;
+        const maxWidth = container.clientWidth * 0.98;
+        const maxHeight = container.clientHeight * 0.98;
 
         // Skip if container is hidden (0 dimensions)
         if (maxWidth <= 0 || maxHeight <= 0) return;
@@ -1037,8 +1037,10 @@ class AuroraApp {
 
     updatePreviewCanvasSize() {
         const container = document.getElementById('preview-container');
-        const maxWidth = container.clientWidth * 0.86;
-        const maxHeight = Math.max(1, container.clientHeight - 72);
+        const label = document.getElementById('preview-label');
+        const labelWidth = label && !label.classList.contains('hidden') ? label.offsetWidth : 0;
+        const maxWidth = Math.max(1, container.clientWidth - labelWidth - 24);
+        const maxHeight = Math.max(1, container.clientHeight - 16);
         if (maxWidth <= 0 || maxHeight <= 0) return;
 
         const scaleX = maxWidth / this.matrixWidth;

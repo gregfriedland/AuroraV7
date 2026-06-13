@@ -6,7 +6,7 @@
     <title>Aurora - LED Matrix</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/theme/material-darker.min.css">
-    <link rel="stylesheet" href="/static/style.css?v=13">
+    <link rel="stylesheet" href="/static/style.css?v=15">
 </head>
 <body>
     <div id="app">
@@ -71,7 +71,8 @@
                     </div>
                 </div>
 
-                <div id="saved-widget">
+                <div id="saved-widget" tabindex="0" aria-label="Save list">
+                    <div id="saved-tab-label">Save list</div>
                     <div id="saved-list"></div>
                 </div>
             </div>
@@ -159,6 +160,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/mode/python/python.min.js"></script>
-    <script src="/static/app.js?v=16"></script>
+    <script src="/static/app.js?v=17"></script>
 </body>
 </html>

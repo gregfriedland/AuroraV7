@@ -8,6 +8,8 @@
     --matrix-pane-width: min(42vw, 560px);
     --matrix-pane-min-width: 360px;
     --display-pane-height: clamp(360px, 48vh, 460px);
+    --saved-list-collapsed-width: 2.75rem;
+    --saved-list-expanded-width: 14rem;
 }
 
 body {
@@ -66,8 +68,8 @@ main {
 }
 
 #canvas-container {
-    width: var(--matrix-pane-width);
-    min-width: var(--matrix-pane-min-width);
+    width: 100%;
+    min-width: 0;
     height: 100%;
     display: flex;
     justify-content: center;
@@ -75,9 +77,8 @@ main {
     background: #2a2a4a;
     border-radius: 12px;
     overflow: hidden;
-    padding: 3%;
+    padding: 0.5rem;
     border: 3px solid #3a3a6a;
-    margin: 0 auto;
 }
 
 #paint-canvas {
@@ -255,7 +256,7 @@ footer {
     height: var(--display-pane-height);
     min-height: var(--display-pane-height);
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 14rem;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 1rem;
 }
 
@@ -268,18 +269,48 @@ footer {
 }
 
 #saved-widget {
-    min-width: 0;
+    width: var(--saved-list-collapsed-width);
+    min-width: var(--saved-list-collapsed-width);
     min-height: 0;
     display: flex;
+    align-items: center;
+    justify-content: center;
     overflow: hidden;
     background: #16213e;
     border: 1px solid #27365f;
     border-radius: 8px;
+    padding: 0.5rem;
+    transition: width 0.18s ease, min-width 0.18s ease, padding 0.18s ease;
+}
+
+#saved-widget:hover,
+#saved-widget:focus-within {
+    width: var(--saved-list-expanded-width);
+    min-width: var(--saved-list-expanded-width);
+    align-items: stretch;
+    justify-content: flex-start;
     padding: 0.75rem;
 }
 
+#saved-tab-label {
+    color: #bbb;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1;
+    text-transform: uppercase;
+    white-space: nowrap;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+}
+
+#saved-widget:hover #saved-tab-label,
+#saved-widget:focus-within #saved-tab-label {
+    display: none;
+}
+
 #saved-list {
-    display: flex;
+    display: none;
     flex-direction: column;
     align-items: stretch;
     gap: 0.5rem;
@@ -287,6 +318,11 @@ footer {
     max-height: 100%;
     overflow-y: auto;
     padding-right: 0.25rem;
+}
+
+#saved-widget:hover #saved-list,
+#saved-widget:focus-within #saved-list {
+    display: flex;
 }
 
 .saved-empty,
@@ -358,37 +394,75 @@ footer {
     min-width: 0;
 }
 
-/* Preview container — always on the right, fixed width */
+/* Preview container fills the pattern pane; code mode narrows it beside the editor. */
 #preview-container {
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     justify-content: center;
-    align-items: center;
+    align-items: stretch;
     background: #0a0a14;
     border-radius: 12px;
     border: 3px solid #3a3a6a;
-    padding: 1rem;
-    gap: 0.75rem;
-    flex-shrink: 0;
+    padding: 0.5rem;
+    gap: 0.5rem;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+}
+
+#content-area.code-layout #preview-container {
+    flex: 0 0 auto;
+    flex-direction: column;
     width: var(--matrix-pane-width);
     min-width: var(--matrix-pane-min-width);
-    height: 100%;
 }
 
 #preview-canvas,
 #paint-canvas {
     max-width: 100%;
-    max-height: calc(100% - 2.75rem);
+    max-height: 100%;
 }
 
 #preview-label {
+    align-items: center;
+    align-self: stretch;
+    background: #16213e;
+    border-left: 1px solid #3a3a6a;
+    display: flex;
+    flex: 0 0 2.5rem;
+    justify-content: center;
+    min-height: 0;
+    padding: 0.5rem 0.25rem;
     text-align: center;
 }
 
 #current-pattern-name {
-    font-size: 1.2rem;
+    font-size: 0.85rem;
     font-weight: bold;
     color: #e94560;
+    letter-spacing: 0;
+    line-height: 1.1;
+    max-height: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+}
+
+#content-area.code-layout #preview-label {
+    align-self: stretch;
+    border-left: none;
+    border-top: 1px solid #3a3a6a;
+    flex: 0 0 auto;
+    min-height: 2.25rem;
+}
+
+#content-area.code-layout #current-pattern-name {
+    writing-mode: horizontal-tb;
+    transform: none;
 }
 
 /* Hidden class */
@@ -501,13 +575,13 @@ footer {
     border: 2px solid #3a3a6a;
 }
 
-/* Pattern mode (no code editor): center the same preview pane used elsewhere */
+/* Pattern mode (no code editor): use the full visual pane. */
 #content-area:not(.code-layout) #preview-container {
-    flex: 0 0 auto;
+    flex: 1 1 auto;
 }
 
 #content-area:not(.code-layout) #preview-canvas {
-    flex: 1;
+    flex: 0 0 auto;
     min-height: 0;
     align-self: center;
     object-fit: contain;
