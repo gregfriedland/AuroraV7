@@ -32,7 +32,12 @@ from aurora_web.tests.instrument_events import (FAMILIES, SR, SUSTAINED,
 HOP = 1024
 DT = HOP / SR
 ROWS = [(0, 3), (3, 6), (6, 9), (9, 12), (12, 15)]
-SKIP = 16.0
+# Equilibration window: ignore the first SKIP seconds of every benchmark so
+# the online NMF / clustering can settle before scoring. ADR 0006 documents
+# that full consolidation can take ~10-20 s from a cold start; 15 s sits at
+# the top of that range, so the score reflects steady-state behaviour while
+# still excluding most of the settling-window transients.
+SKIP = 15.0
 
 
 class FakeClock:

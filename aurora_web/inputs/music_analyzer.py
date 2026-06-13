@@ -167,6 +167,7 @@ class SourceDiscovery:
         self._slot_agc: dict[int, float] = {}
         self._prev_act: dict[int, float] = {}
         self._slot_hit_time: dict[int, float] = {}  # cluster id -> last hit
+        self._merge_streak: dict[tuple[int, int], int] = {}
 
     # ------------------------------------------------------------------
     # Dictionary seeding (ADR 0005: low bumps, harmonic combs, noise)
@@ -384,20 +385,53 @@ class SourceDiscovery:
                             # instrument's formant stratum co-occurs with
                             # every note and the same ceiling kills
                             # legitimate binding (tried, reverted)
-    EVENTFUL_MAX = 0.25     # max 10th-percentile/max envelope ratio for a
-                            # cluster to take part in the gated merge. The
-                            # noise-floor cluster NEVER goes quiet (ratio
-                            # ~0.5+) and, for broadband instruments like
-                            # cymbal, is indistinguishable by invariant
-                            # timbre (filtered noise vs noise, cinvsim 0.98
-                            # measured) — merging it lights the row between
-                            # hits. Anything event-driven goes near-silent
-                            # between events (ratio ~0), INCLUDING a dense
-                            # sustained melody, whose duty cycle is high
-                            # but which still has gaps — that is why this
-                            # is a low-percentile test, not a median/duty
-                            # test (median blocks dense melodies; tried).
-    INV_MERGE = 0.80        # cluster invariant-timbre cosine for the gated merge
+    EVENTFUL_MAX = 0.25     # max 10th-percentile/max leader-envelope ratio
+                            # for a cluster to take part in the METRICAL
+                            # merge routes: the noise-floor cluster never
+                            # goes quiet (~0.5) and is invariant-timbre
+                            # identical to broadband cymbal, so a metrical
+                            # gate alone would merge it. (Route C does not
+                            # need this veto — the noise floor has no
+                            # attacks, so co-onset excludes it structurally.)
+    INV_MERGE = 0.55        # leader-pair stratified fit score for the
+                            # within-register timbre route (true note-cluster
+                            # pairs measure p50 ~0.5-0.9 on learned
+                            # templates; register-disjoint pairs ~0.0-0.1).
+                            # Replaces the old |FFT| cosine threshold (0.80,
+                            # a different scale).
+    CO_ONSET_MERGE = 0.35   # leader co-onset cosine for route C. Measured
+                            # on dense 1 Hz solo: within-source strata pairs
+                            # 0.40-0.72 (incl. the sustain-anti-correlated
+                            # ones), so 0.35 binds them; the stationary
+                            # noise floor never reaches it
+    USE_CO_ONSET = False    # route C (co-onset/co-offset strata binding) is
+                            # OFF by default: it consolidates the dense
+                            # 1 Hz melody in isolation but is net-NEGATIVE on
+                            # the real battery — measured SOLO 94->85%
+                            # (cymbal/voice over-merge in the sparse regime)
+                            # and DUO 45->40% (co-beat sustained instruments
+                            # bind). Kept behind the flag and re-evaluable if
+                            # the bar-tracking work (ADR 0006 gap 1) lands.
+                            # See _co_onset_sim.
+    CO_TIMBRE_MAX = 0.40    # route C applies only to REGISTER-DISJOINT
+                            # leader pairs (stratified timbre below this):
+                            # register-overlapping pairs go through the
+                            # metrical route instead, so a co-beat
+                            # register-overlapping different-instrument pair
+                            # (drum + low-E strum, cinvsim ~0.9) is never
+                            # bound by co-onset. Within-source strata and the
+                            # kick/bass pair both measure ~0.0-0.1 here.
+    CO_OFFSET_MERGE = 0.30  # leader co-offset cosine for route C, AND-ed
+                            # with co-onset. Strata of one note release
+                            # together (0.47-0.73 measured); a co-beat
+                            # transient+sustain (kick+bass 0.04, drum+strum)
+                            # does not — this is the guard against the
+                            # co-beat false-merge that co-onset alone makes
+    MERGE_STREAK = 4        # consecutive evidence-positive refreshes
+                            # (~2 s) before a gated merge commits:
+                            # tempo-settling confusions (metsim up to
+                            # 0.949 transiently) decay within a refresh or
+                            # two, true pairs persist for the whole song
 
     def _inv_timbre(self) -> np.ndarray:
         """Per-component transposition-invariant timbre signature.
@@ -422,7 +456,105 @@ class SourceDiscovery:
         inv = np.abs(np.fft.rfft(Wc, axis=0))
         return inv / np.maximum(np.linalg.norm(inv, axis=0, keepdims=True), 1e-9)
 
-    def _merge_correlated_clusters(self, clusters: list[dict]) -> list[dict]:
+    STRAT_MAX_SHIFT = 5     # max template shift, bands (~±1 octave at
+                            # 40 log bands over 40 Hz..16 kHz)
+
+    def _strat_sim(self) -> np.ndarray:
+        """Pairwise stratified bounded-shift fit score, (K, K) in [0, 1].
+
+        Two-term source model (ADR 0006 "next direction"): templates i, j
+        are two notes of one instrument iff they decompose as
+
+            t_i = S + r_i        t_j = S + r_j        r_j ≈ shift_s(r_i)
+
+        where S is the STATIONARY stratum (formants, breath/attack noise —
+        pinned to the shared part, elementwise min, so it must match at
+        ZERO shift) and the residual MOVING strata (harmonic comb that
+        translates with pitch) must align under one bounded shift
+        |s| ≤ STRAT_MAX_SHIFT bands (~±1 octave).
+
+            score = (S·S + max_s r_i·shift_s(r_j)) / (S·S + |r_i||r_j|)
+
+        1.0 for identical templates and for pure bounded transpositions;
+        ~0 when neither the shared part nor any bounded shift explains the
+        pair. Unlike |FFT| magnitude this keeps REGISTER: a 60 Hz kick and
+        a 4 kHz ping can never align within the bound (measured 0.00 on
+        synthetic blobs), while a free two-sided least-squares fit (tried
+        first) let each unexplained feature pay only half its energy and
+        scored kick/ping 0.82. Within-octave confusions (kick/bass) and
+        broadband degeneracy (cymbal/noise) remain — the metrical gates
+        and the eventfulness veto carry those, as for the |FFT| signature.
+        """
+        T = self.W / np.maximum(np.linalg.norm(self.W, axis=0, keepdims=True), 1e-9)
+        F, K = T.shape
+        t1 = np.broadcast_to(T[:, :, None], (F, K, K))
+        t2 = np.broadcast_to(T[:, None, :], (F, K, K))
+        S = np.minimum(t1, t2)
+        r1 = t1 - S
+        r2 = t2 - S
+        Es = (S * S).sum(axis=0)
+        best = np.zeros((K, K))
+        for s in range(-self.STRAT_MAX_SHIFT, self.STRAT_MAX_SHIFT + 1):
+            if s >= 0:
+                v = (r1[s:] * r2[:F - s or F]).sum(axis=0)
+            else:
+                v = (r1[:F + s] * r2[-s:]).sum(axis=0)
+            best = np.maximum(best, v)
+        den = Es + np.linalg.norm(r1, axis=0) * np.linalg.norm(r2, axis=0)
+        return (Es + best) / np.maximum(den, 1e-9)
+
+    ONSET_FLOOR = 0.05      # min per-component onset energy (fraction of the
+                            # loudest component's) to take part in co-onset
+                            # binding — excludes the stationary noise floor,
+                            # which has no coherent attacks
+
+    def _co_onset_sim(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Co-onset + co-offset coincidence (K, K) and onset evidence (K,).
+
+        ADR 0006 next-direction follow-up. The two-term timbre score binds
+        notes of one instrument across a BOUNDED pitch shift, but a dense
+        sustained instrument fragments into REGISTER-DISJOINT strata
+        clusters (low fundamental, mid, high formant — measured >1 octave
+        apart) that no transposition score can relate, and whose SUSTAIN
+        envelopes are anti-correlated (−0.76..−0.87 measured) because NMF
+        explaining-away makes co-sounding strata trade energy hop-to-hop.
+
+        Co-onset survives both problems. Explaining-away is an energy-budget
+        competition that only fires once a note's total energy is steady
+        (sustain); at the ATTACK, energy is rising and every stratum of the
+        note ramps together. So the positive-derivative onset train carries
+        uncorrupted common-fate evidence — measured +0.40..+0.72 between the
+        very strata whose sustain envelopes anti-correlate. It needs no bar
+        tracking, and it is ADDITIVE positive evidence, not a relaxed gate:
+        the stationary noise floor has no attacks, so it can never co-onset
+        into an instrument (the false-merge that blocked relaxing the
+        metrical gates).
+
+        CO-OFFSET (negative-derivative train) is the guard against
+        rhythmically-locked DIFFERENT instruments: a kick and a bass on the
+        same beat co-onset (0.62 measured) but the kick releases while the
+        bass sustains, so they do NOT co-offset (0.04) — whereas strata of
+        one note release together (0.47..0.73). Requiring both blocks the
+        kick+bass / drum+strum co-beat false-merge.
+
+        Trains are half-wave-rectified per-hop activation derivatives on the
+        RAW history (not the max-filtered envelope, which smears attacks),
+        boxcar-smoothed to ±2 hops so near-simultaneous strata align.
+        Returns (onset-cosine, offset-cosine, onset-energy mask).
+        """
+        from scipy.ndimage import uniform_filter1d
+        hh = self._h_hist
+        d = np.diff(hh, axis=0, prepend=hh[:1])
+        on = uniform_filter1d(np.maximum(d, 0.0), size=5, axis=0, mode="nearest")
+        off = uniform_filter1d(np.maximum(-d, 0.0), size=5, axis=0, mode="nearest")
+        energy = on.sum(axis=0)
+        evid = energy > self.ONSET_FLOOR * max(float(energy.max()), 1e-9)
+        on = on / np.maximum(np.linalg.norm(on, axis=0, keepdims=True), 1e-9)
+        off = off / np.maximum(np.linalg.norm(off, axis=0, keepdims=True), 1e-9)
+        return on.T @ on, off.T @ off, evid
+
+    def _merge_correlated_clusters(self, clusters: list[dict],
+                                   ssim: np.ndarray) -> list[dict]:
         if len(clusters) < 2:
             return clusters
         smoothed = self._event_envelopes(self._h_hist)
@@ -458,44 +590,86 @@ class SourceDiscovery:
         lead_evid = lead_norm > 0.05 * max(float(all_norm.max()), 1e-9)
         cmet = cmet / np.maximum(lead_norm[:, None], 1e-9)
         metsim = cmet @ cmet.T
-        # cluster invariant timbre: activity-weighted mean of the members'
-        # per-component signatures (NOT the |FFT| of the summed spectrum —
-        # two shifted combs interfere and their sum's magnitude matches
-        # neither note)
-        inv = self._inv_timbre()
-        act = smoothed.mean(axis=0)
-        cinv = np.stack([inv[:, cl["members"]] @ (act[cl["members"]] + 1e-9)
-                         for cl in clusters])
-        cinv = cinv / np.maximum(np.linalg.norm(cinv, axis=1, keepdims=True), 1e-9)
-        cinvsim = cinv @ cinv.T
+        # stratified-timbre evidence: LEADER-pair two-term fit score (ADR
+        # 0006 next-direction). Keeps register, so it only binds
+        # within-register note transpositions; a source's register-disjoint
+        # strata score ~0 and are handled by route C instead.
+        leaders = [cl["members"][0] for cl in clusters]
+        cinvsim = ssim[np.ix_(leaders, leaders)]
+        # co-onset + co-offset evidence (route C): binds register-disjoint
+        # strata of one sustained source — see _co_onset_sim. Leader trains
+        # only.
+        coons_all, cooffs_all, onset_evid = self._co_onset_sim()
+        coons = coons_all[np.ix_(leaders, leaders)]
+        cooffs = cooffs_all[np.ix_(leaders, leaders)]
 
         merged = [False] * len(clusters)
         order = sorted(range(len(clusters)), key=lambda i: -clusters[i]["weight"])
+        seen_pairs: set[tuple[int, int]] = set()
         for a_i in order:
             if merged[a_i]:
                 continue
             for b_i in order:
                 if b_i == a_i or merged[b_i]:
                     continue
-                # Gated invariant-timbre merge (ADR 0006): different notes
-                # of one melody share bar slots AND the shift-invariant
-                # harmonic pattern; alternating instruments land on
-                # different slots, slot-locked instruments differ in
-                # timbre, and the noise floor never goes quiet. Two
-                # metrical regimes: near-perfect agreement merges on
-                # timbre alone; moderate agreement (profiles soft from bar
-                # precession) additionally needs the alternation signature
-                # (negative envelope corr — anti-correlation is what a
-                # melody split into note-clusters looks like, NOT evidence
-                # of two instruments). Looser metrical tiers were tried
-                # and reverted — see ADR 0006 for the full graveyard.
-                inv_merge = (valid[a_i] and valid[b_i]
-                             and lead_evid[a_i] and lead_evid[b_i]
+                # Metrical timbre merge (ADR 0006, unchanged except the
+                # stratified score): different notes of one melody share bar
+                # slots AND a bounded-shift harmonic pattern; alternating
+                # instruments land on different slots, slot-locked
+                # instruments differ in timbre, and the noise floor never
+                # goes quiet (eventful veto). Two regimes: near-perfect slot
+                # agreement merges on timbre alone; moderate agreement
+                # additionally needs the alternation signature.
+                met_merge = (lead_evid[a_i] and lead_evid[b_i]
                              and eventful[a_i] and eventful[b_i]
                              and cinvsim[a_i, b_i] > self.INV_MERGE
                              and (metsim[a_i, b_i] > self.MET_MERGE_STRICT
                                   or (metsim[a_i, b_i] > self.MET_MERGE
                                       and corr[a_i, b_i] < self.INV_ALT_CEIL)))
+                # Route C (co-onset): strata of one source share attack
+                # frames even when their sustain envelopes anti-correlate
+                # (NMF explaining-away) and their registers are disjoint
+                # (no timbre match). Independent of bar tracking. Gated by
+                # onset energy (excludes the attack-less noise floor) and by
+                # CO-OFFSET (excludes a transient binding to a co-beat
+                # sustain, e.g. kick+bass / drum+strum: they co-onset but the
+                # transient releases while the sustain holds, so co-offset
+                # stays near zero).
+                # Route C is gated to REGISTER-DISJOINT pairs (low stratified
+                # timbre): those are the strata the metrical/timbre route
+                # cannot bind, and the gate makes the two routes mutually
+                # exclusive by register. A co-beat DIFFERENT-instrument pair
+                # that overlaps in register (drum + low-E strum, cinvsim
+                # ~0.9) is thus handled only by the metrical route (which
+                # keeps them apart via the corr gate), never by co-onset.
+                # Route C also requires METRICAL AGREEMENT: one source's
+                # strata all land on its bar slots (high metsim), whereas two
+                # DIFFERENT co-beat sustained instruments occupy different
+                # slots — this is what stops blow+voice (both register-
+                # disjoint, both co-onset/co-offset) from binding into one
+                # row. co-onset/co-offset add the within-source evidence the
+                # metrical route lacks (anti-correlated strata); metsim adds
+                # the between-source discrimination co-onset lacks.
+                la0, lb0 = leaders[a_i], leaders[b_i]
+                route_c = (self.USE_CO_ONSET
+                           and onset_evid[la0] and onset_evid[lb0]
+                           and lead_evid[a_i] and lead_evid[b_i]
+                           and metsim[a_i, b_i] > self.MET_MERGE
+                           and cinvsim[a_i, b_i] < self.CO_TIMBRE_MAX
+                           and coons[a_i, b_i] > self.CO_ONSET_MERGE
+                           and cooffs[a_i, b_i] > self.CO_OFFSET_MERGE)
+                evidence = valid[a_i] and valid[b_i] and (met_merge or route_c)
+                key = (min(la0, lb0), max(la0, lb0))
+                # the order x order loop visits each unordered pair twice;
+                # count the persistence streak once per refresh (first visit)
+                if evidence and key not in seen_pairs:
+                    seen_pairs.add(key)
+                    self._merge_streak[key] = self._merge_streak.get(key, 0) + 1
+                # Persistence streak: tempo-settling confusions (metsim up to
+                # 0.949 transiently) decay within a refresh or two; true
+                # same-source pairs hold for the whole song.
+                inv_merge = (evidence
+                             and self._merge_streak.get(key, 0) >= self.MERGE_STREAK)
                 if inv_merge and getattr(self, "_debug_inv", None) is not None:
                     self._debug_inv.append(
                         ("merge", self._hop_count,
@@ -503,7 +677,9 @@ class SourceDiscovery:
                          tuple(clusters[b_i]["members"]),
                          round(float(metsim[a_i, b_i]), 3),
                          round(float(cinvsim[a_i, b_i]), 3),
-                         round(float(corr[a_i, b_i]), 3)))
+                         round(float(corr[a_i, b_i]), 3),
+                         round(float(coons[a_i, b_i]), 3),
+                         round(float(cooffs[a_i, b_i]), 3)))
                 if inv_merge or (valid[a_i] and valid[b_i]
                                  and corr[a_i, b_i] > self.MERGE_CORR):
                     a, b = clusters[a_i], clusters[b_i]
@@ -514,11 +690,17 @@ class SourceDiscovery:
                     a["centroid"] /= max(np.linalg.norm(a["centroid"]), 1e-9)
                     a["weight"] = w
                     merged[b_i] = True
+        # streaks must be CONSECUTIVE: drop pairs whose evidence lapsed
+        self._merge_streak = {k: v for k, v in self._merge_streak.items()
+                              if k in seen_pairs}
         return [cl for i, cl in enumerate(clusters) if not merged[i]]
 
     CORR_JOIN = 0.65        # min leader join score (corr + met + desc terms)
     W_INV = 0.5             # invariant-timbre bonus weight (gated)
-    INV_MET_GATE = 0.95     # metrical agreement required for the bonus.
+    INV_MET_GATE = 0.95     # metrical agreement required for the join-score
+                            # invariant-timbre bonus (kept strict; the
+                            # stratified score only replaces the old |FFT|
+                            # signature, the gate is unchanged from ADR 0006)
                             # STRICT: with broadband tempo evidence a
                             # melody's notes align nearly perfectly (msim
                             # median 0.96 measured), while cross-instrument
@@ -562,12 +744,22 @@ class SourceDiscovery:
         met_evid = np.outer(has_met, has_met)
         msim_base = np.where(met_evid, msim, 1.0)
 
-        inv = self._inv_timbre()
-        invsim = inv.T @ inv
-        # GATED (ungated weighting merged unrelated percussion: any two
-        # single-blob spectra match under shift invariance). The bonus only
-        # applies where the components land on the same bar slots — notes
-        # of one melody do, alternating instruments don't. Envelope
+        # JOIN path keeps the loose |FFT| signature on purpose: at the
+        # COMPONENT level the goal is to GROUP one source's strata, and a
+        # broadband source's register-disjoint strata (blow/voice) should
+        # land together — |FFT| binds them, register-aware matching would
+        # split them. The cluster-MERGE path (below) uses the stratified
+        # score instead, where register awareness is what keeps DIFFERENT
+        # instruments apart. Measured: stratified in the join regressed
+        # blow/voice solo (19->16); |FFT| here + stratified in merge keeps
+        # both the solo level and the duo gain.
+        inv_fft = self._inv_timbre()
+        invsim = inv_fft.T @ inv_fft
+        sstrat = self._strat_sim()
+        # GATED (ungated |FFT| weighting merged unrelated percussion: any
+        # two single-blob spectra match under shift invariance). The bonus
+        # only applies where the components land on the same bar slots —
+        # notes of one melody do, alternating instruments don't. Envelope
         # anti-correlation needs no separate veto: the corr term in the
         # join score below already subtracts it.
         inv_gate = (msim > self.INV_MET_GATE) & met_evid
@@ -611,7 +803,7 @@ class SourceDiscovery:
         # (event-scale, max-filtered — see _descriptors) still correlate
         # strongly, they are strata of one source that the descriptor
         # clustering failed to bind. Guarantees one-source-one-row.
-        new = self._merge_correlated_clusters(new)
+        new = self._merge_correlated_clusters(new, sstrat)
 
         # Identity continuity by ACTIVITY-WEIGHTED MEMBER OVERLAP: component
         # indices are stable across refreshes while descriptor centroids

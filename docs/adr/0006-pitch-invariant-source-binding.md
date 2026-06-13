@@ -183,3 +183,76 @@ real instruments actually transpose, and degrades gracefully to today's
 behavior for percussive single-blob sources. Prototype against the dense
 repro plus the kick/ping, kick/bass, and cymbal/noise hard pairs before
 wiring it into the gates.
+
+## Update — stratified two-term score shipped; co-onset binding tried and gated off
+
+**Date:** 2026-06-12
+
+The per-stratum two-term score above was built and measured.
+`_strat_sim` decomposes a template pair as `t_i = S + r_i`, `t_j = S +
+shift_s(r_j)` with `S = elementwise-min` (the stationary stratum, pinned to
+the shared part so it must match at zero shift) and the moving residuals
+`r` aligned under a bounded shift `|s| ≤ 5` bands; the score is
+`(S·S + max_s r_i·shift_s(r_j)) / (S·S + |r_i||r_j|)`. On synthetic blobs it
+scores kick/ping at **0.00** (register kept — the failure of `|FFT|`, which
+scored them ~0.9) and true within-register transpositions ~0.9. A
+free two-sided least-squares fit was tried first and reverted: it let each
+unexplained feature pay only half its energy and scored kick/ping 0.82.
+
+**Where it is used (the load-bearing distinction).** The score replaced
+`|FFT|` in the **cluster-merge** path only. The **component-join** path
+deliberately keeps the loose `|FFT|` signature: at the component level the
+goal is to *group* one source's strata, and a broadband source's
+register-disjoint strata (blow/voice) should land together — register
+awareness *splits* them and regressed blow/voice solo (19→16 of 20 seeds).
+At the cluster level, register awareness is exactly what keeps *different*
+instruments apart. Measured on a 20-seed fixed battery (`|FFT|` join +
+stratified merge, vs the all-`|FFT|` baseline):
+
+| | SOLO (95%/10%) | DUO distinct | TRIO distinct |
+| --- | --- | --- | --- |
+| baseline (all `|FFT|`) | 94% | 25% | 10% |
+| **shipped** (split) | **94%** | **45%** | 10% |
+| stratified in join too | 91% | 65% | 10–15% |
+
+Shipped config holds solo at baseline and lifts duo by 20 pts. Putting the
+stratified score in the join too trades 3 pts of solo for a further 20 pts
+of duo (`SourceDiscovery` uses the split; the alternative is a one-line
+change). All 100 audio/drawer unit tests, kick/bass, and drum/strum stay
+green; per-chunk budget unchanged (merge runs every ~0.5 s, the score is a
+vectorised min + bounded-shift dot over the K×K template grid).
+
+### Tried and reverted: co-onset / co-offset strata binding (route C)
+
+The stratified score keeps register, so by construction it **cannot** bind a
+dense sustained instrument's *register-disjoint* strata (low fundamental /
+mid / high formant, measured >1 octave apart) — and those strata's sustain
+envelopes are anti-correlated (−0.76..−0.87) because NMF explaining-away
+makes co-sounding strata trade energy, so common-fate pushes them apart too.
+The remaining signal is the **attack**: explaining-away is an energy-budget
+competition that only fires once a note's energy is steady, so at onset all
+strata ramp together. `_co_onset_sim` measures co-onset (positive-derivative
+train cosine) and co-offset (negative-derivative) on the raw activation
+history. Measured: within-source strata co-onset **0.40–0.72** including the
+anti-correlated pairs; the stationary noise floor has no attacks so it is
+excluded structurally (the false-merge that blocked relaxing the metrical
+gates). Guards: **co-offset** separates a co-beat transient+sustain
+(kick+bass co-onset 0.62 but co-offset **0.04**, vs strata 0.47–0.73);
+**register-disjoint gate** (`cinvsim < 0.40`) sends register-overlapping
+co-beat pairs (drum + low-E strum) to the metrical route instead; **metrical
+agreement** rejects two different sustained instruments on different bar
+slots (blow+voice duo); a **persistence streak** (4 refreshes) drops
+tempo-settling confusions.
+
+On the isolated dense 1 Hz repro this cut multi-row lighting hard (voice
+0.94→0.22–0.46). **But it is net-negative on the real battery** — SOLO
+94→85% (cymbal/voice over-merge in the *sparse* regime where they already
+worked) and DUO 45→40% — so it is **gated off** (`USE_CO_ONSET = False`).
+It is the same lesson as the rest of this ADR: the consolidation machinery
+keeps improving, but the dense-melody case stays blocked on bar-tracking
+robustness (gap 1) — co-onset adds a real binding signal, yet without sharp
+metrical evidence to scope *when* to trust it, it over-binds the sparse and
+multi-instrument cases. Kept behind the flag (and `_co_onset_sim` retained)
+to re-evaluate once gap 1 lands. Diagnostic harnesses:
+`aurora_web/tests/solo_1hz_tune.py` (per-family 1 Hz) and the existing
+`dense_solo_repro.py`.
