@@ -5,6 +5,7 @@
 
 class AuroraApp {
     constructor() {
+        this.userStorageKey = 'aurora.currentUser';
         this.canvas = document.getElementById('paint-canvas');
         this.ctx = this.canvas.getContext('2d');
         this.ws = null;
@@ -13,6 +14,10 @@ class AuroraApp {
         this.scale = 10;
         this.color = [255, 255, 255];
         this.radius = 1;
+        this.brushShape = 'oval';
+        this.brushWidth = 1;
+        this.brushHeight = 1;
+        this.brushRotation = 0;
         this.isDrawing = false;
         this.lastPos = null;
         this.decayRate = 0;
@@ -24,7 +29,9 @@ class AuroraApp {
         // Available drawers
         this.drawers = [];
         this.activeDrawer = null;
-        this.currentUser = "Greg";
+        this.userOptions = this.getUserOptions();
+        this.storedUser = this.loadStoredUser();
+        this.currentUser = this.storedUser || this.userOptions[0] || "Greg";
         this.savedItems = [];
         this.nextRandomizeSeed = 42;
         this.lastRandomizeSeed = null;
@@ -37,7 +44,7 @@ class AuroraApp {
         this.redoStack = [];       // Array of Float32Array snapshots
         this.maxUndoLevels = 50;
         this.currentStroke = null;  // Tracks in-progress stroke metadata
-        this.strokeHistory = [];    // Completed stroke metadata (color, radius, path)
+        this.strokeHistory = [];    // Completed stroke metadata (color, brush, path)
 
         this.init();
     }
@@ -50,6 +57,27 @@ class AuroraApp {
         this.setupKeyboardShortcuts();
         this.connect();
         this.startRenderLoop();
+    }
+
+    getUserOptions() {
+        return Array.from(document.getElementById('user-select').options, (option) => option.value);
+    }
+
+    loadStoredUser() {
+        try {
+            const user = window.localStorage.getItem(this.userStorageKey);
+            return this.userOptions.includes(user) ? user : null;
+        } catch {
+            return null;
+        }
+    }
+
+    storeUser(user) {
+        try {
+            window.localStorage.setItem(this.userStorageKey, user);
+        } catch {
+            // The app still works if private browsing blocks localStorage.
+        }
     }
 
     initFloatBuffer() {
@@ -168,16 +196,11 @@ class AuroraApp {
                 swatches.forEach(s => s.classList.remove('selected'));
                 swatch.classList.add('selected');
                 this.color = swatch.dataset.color.split(',').map(Number);
+                this.updateBrushPreview();
             });
         });
 
-        // Brush size
-        const brushSizeInput = document.getElementById('brush-size');
-        const brushSizeLabel = document.getElementById('brush-size-label');
-        brushSizeInput.addEventListener('input', () => {
-            this.radius = parseInt(brushSizeInput.value);
-            brushSizeLabel.textContent = this.radius;
-        });
+        this.setupBrushControls();
 
         // Decay rate
         const decayInput = document.getElementById('decay-rate');
@@ -202,10 +225,7 @@ class AuroraApp {
         });
         this.updateUndoRedoButtons();
 
-        document.getElementById('user-select').addEventListener('change', (e) => {
-            this.currentUser = e.target.value;
-            this.refreshSavedItems();
-        });
+        this.setupUserPicker();
 
         document.getElementById('save-state-btn').addEventListener('click', () => {
             this.saveCurrentState();
@@ -275,6 +295,162 @@ class AuroraApp {
             codePaletteLabel.textContent = index;
             this.sendMessage({ type: 'set_palette', index: index });
         });
+    }
+
+    setupBrushControls() {
+        const shapeSelect = document.getElementById('brush-shape');
+        const widthInput = document.getElementById('brush-width');
+        const widthLabel = document.getElementById('brush-width-label');
+        const heightInput = document.getElementById('brush-height');
+        const heightLabel = document.getElementById('brush-height-label');
+        const rotationInput = document.getElementById('brush-rotation');
+        const rotationLabel = document.getElementById('brush-rotation-label');
+
+        shapeSelect.addEventListener('change', () => {
+            this.brushShape = shapeSelect.value;
+            this.updateBrushPreview();
+        });
+        widthInput.addEventListener('input', () => {
+            this.brushWidth = parseInt(widthInput.value);
+            this.radius = Math.max(this.brushWidth, this.brushHeight);
+            widthLabel.textContent = this.brushWidth;
+            this.updateBrushPreview();
+        });
+        heightInput.addEventListener('input', () => {
+            this.brushHeight = parseInt(heightInput.value);
+            this.radius = Math.max(this.brushWidth, this.brushHeight);
+            heightLabel.textContent = this.brushHeight;
+            this.updateBrushPreview();
+        });
+        rotationInput.addEventListener('input', () => {
+            this.brushRotation = parseInt(rotationInput.value);
+            rotationLabel.textContent = this.brushRotation;
+            this.updateBrushPreview();
+        });
+
+        this.syncBrushControls();
+    }
+
+    getBrushSettings() {
+        return {
+            shape: this.brushShape,
+            width: this.brushWidth,
+            height: this.brushHeight,
+            rotation: this.brushRotation,
+        };
+    }
+
+    syncBrushControls() {
+        document.getElementById('brush-shape').value = this.brushShape;
+        document.getElementById('brush-width').value = this.brushWidth;
+        document.getElementById('brush-width-label').textContent = this.brushWidth;
+        document.getElementById('brush-height').value = this.brushHeight;
+        document.getElementById('brush-height-label').textContent = this.brushHeight;
+        document.getElementById('brush-rotation').value = this.brushRotation;
+        document.getElementById('brush-rotation-label').textContent = this.brushRotation;
+        this.updateBrushPreview();
+    }
+
+    updateBrushPreview() {
+        const preview = document.getElementById('brush-preview');
+        if (!preview) return;
+
+        const ctx = preview.getContext('2d');
+        const size = preview.width;
+        ctx.clearRect(0, 0, size, size);
+        ctx.fillStyle = '#111125';
+        ctx.fillRect(0, 0, size, size);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= size; i += 12) {
+            ctx.beginPath();
+            ctx.moveTo(i + 0.5, 0);
+            ctx.lineTo(i + 0.5, size);
+            ctx.moveTo(0, i + 0.5);
+            ctx.lineTo(size, i + 0.5);
+            ctx.stroke();
+        }
+
+        const scale = size / 18;
+        const cx = size / 2;
+        const cy = size / 2;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(this.brushRotation * Math.PI / 180);
+        ctx.fillStyle = `rgb(${this.color[0]}, ${this.color[1]}, ${this.color[2]})`;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+
+        const width = Math.max(1, this.brushWidth) * scale;
+        const height = Math.max(1, this.brushHeight) * scale;
+        if (this.brushShape === 'rectangle') {
+            ctx.fillRect(-width / 2, -height / 2, width, height);
+            ctx.strokeRect(-width / 2, -height / 2, width, height);
+        } else if (this.brushShape === 'triangle') {
+            ctx.beginPath();
+            ctx.moveTo(0, -height / 2);
+            ctx.lineTo(width / 2, height / 2);
+            ctx.lineTo(-width / 2, height / 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        } else {
+            ctx.beginPath();
+            ctx.ellipse(0, 0, width / 2, height / 2, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    setupUserPicker() {
+        const userSelect = document.getElementById('user-select');
+        const prompt = document.getElementById('user-prompt');
+        const promptSelect = document.getElementById('user-prompt-select');
+        const promptSave = document.getElementById('user-prompt-save');
+
+        promptSelect.innerHTML = userSelect.innerHTML;
+        this.setCurrentUser(this.currentUser, { persist: false, refresh: false });
+
+        userSelect.addEventListener('change', (e) => {
+            this.setCurrentUser(e.target.value, { persist: true, refresh: true });
+        });
+
+        promptSave.addEventListener('click', () => {
+            this.setCurrentUser(promptSelect.value, { persist: true, refresh: true });
+            prompt.classList.add('hidden');
+        });
+
+        promptSelect.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                promptSave.click();
+            }
+        });
+
+        if (!this.storedUser) {
+            prompt.classList.remove('hidden');
+            requestAnimationFrame(() => promptSelect.focus());
+        }
+    }
+
+    setCurrentUser(user, options = {}) {
+        if (!this.userOptions.includes(user)) {
+            return;
+        }
+
+        const persist = options.persist !== false;
+        const refresh = options.refresh !== false;
+        this.currentUser = user;
+        document.getElementById('user-select').value = user;
+        document.getElementById('user-prompt-select').value = user;
+
+        if (persist) {
+            this.storeUser(user);
+            this.storedUser = user;
+        }
+        if (refresh) {
+            this.refreshSavedItems();
+        }
     }
 
     updatePaletteSlider(index, count) {
@@ -587,7 +763,7 @@ class AuroraApp {
         // Begin tracking stroke metadata
         this.currentStroke = {
             color: [...this.color],
-            radius: this.radius,
+            brush: this.getBrushSettings(),
             points: [{ x: pos.x, y: pos.y }]
         };
 
@@ -636,23 +812,7 @@ class AuroraApp {
         const cx = x * this.matrixWidth;
         const cy = y * this.matrixHeight;
 
-        if (this.radius <= 1) {
-            // Single pixel: just the pixel under the cursor
-            this.setPixel(Math.floor(cx), Math.floor(cy));
-        } else {
-            const effectiveRadius = this.radius - 0.5;
-            for (let my = 0; my < this.matrixHeight; my++) {
-                for (let mx = 0; mx < this.matrixWidth; mx++) {
-                    const dx = mx + 0.5 - cx;
-                    const dy = my + 0.5 - cy;
-                    const dist = Math.sqrt(dx * dx + dy * dy);
-
-                    if (dist <= effectiveRadius) {
-                        this.setPixel(mx, my);
-                    }
-                }
-            }
-        }
+        this.stampBrushAt(cx, cy);
     }
 
     drawLineToBuffer(x1, y1, x2, y2) {
@@ -673,23 +833,59 @@ class AuroraApp {
             const cx = mx1 + dx * t;
             const cy = my1 + dy * t;
 
-            if (this.radius <= 1) {
-                this.setPixel(Math.floor(cx), Math.floor(cy));
-            } else {
-                const effectiveRadius = this.radius - 0.5;
-                for (let my = 0; my < this.matrixHeight; my++) {
-                    for (let mx = 0; mx < this.matrixWidth; mx++) {
-                        const pdx = mx + 0.5 - cx;
-                        const pdy = my + 0.5 - cy;
-                        const pdist = Math.sqrt(pdx * pdx + pdy * pdy);
+            this.stampBrushAt(cx, cy);
+        }
+    }
 
-                        if (pdist <= effectiveRadius) {
-                            this.setPixel(mx, my);
-                        }
-                    }
+    stampBrushAt(cx, cy) {
+        const width = Math.max(1, this.brushWidth);
+        const height = Math.max(1, this.brushHeight);
+        const halfDiagonal = Math.ceil(Math.sqrt(width * width + height * height) / 2) + 1;
+        const minX = Math.max(0, Math.floor(cx - halfDiagonal));
+        const maxX = Math.min(this.matrixWidth - 1, Math.ceil(cx + halfDiagonal));
+        const minY = Math.max(0, Math.floor(cy - halfDiagonal));
+        const maxY = Math.min(this.matrixHeight - 1, Math.ceil(cy + halfDiagonal));
+
+        for (let my = minY; my <= maxY; my += 1) {
+            for (let mx = minX; mx <= maxX; mx += 1) {
+                if (this.brushContainsPixel(mx + 0.5, my + 0.5, cx, cy)) {
+                    this.setPixel(mx, my);
                 }
             }
         }
+    }
+
+    brushContainsPixel(px, py, cx, cy) {
+        if (this.brushWidth <= 1 && this.brushHeight <= 1) {
+            return Math.floor(px) === Math.floor(cx) && Math.floor(py) === Math.floor(cy);
+        }
+
+        const angle = -this.brushRotation * Math.PI / 180;
+        const dx = px - cx;
+        const dy = py - cy;
+        const localX = dx * Math.cos(angle) - dy * Math.sin(angle);
+        const localY = dx * Math.sin(angle) + dy * Math.cos(angle);
+        const halfWidth = Math.max(0.5, this.brushWidth / 2);
+        const halfHeight = Math.max(0.5, this.brushHeight / 2);
+
+        if (this.brushShape === 'rectangle') {
+            return Math.abs(localX) <= halfWidth && Math.abs(localY) <= halfHeight;
+        }
+
+        if (this.brushShape === 'triangle') {
+            const topY = -halfHeight;
+            const bottomY = halfHeight;
+            if (localY < topY || localY > bottomY) {
+                return false;
+            }
+            const rowProgress = (localY - topY) / Math.max(1, bottomY - topY);
+            const allowedHalfWidth = halfWidth * rowProgress;
+            return Math.abs(localX) <= allowedHalfWidth;
+        }
+
+        const nx = localX / halfWidth;
+        const ny = localY / halfHeight;
+        return nx * nx + ny * ny <= 1;
     }
 
     clearCanvas() {
@@ -774,6 +970,7 @@ class AuroraApp {
                 stroke_history: this.strokeHistory,
                 color: this.color,
                 radius: this.radius,
+                brush: this.getBrushSettings(),
                 decay_rate: this.decayRate,
             };
         }
@@ -987,11 +1184,10 @@ class AuroraApp {
         this.redoStack = [];
         this.strokeHistory = Array.isArray(payload.stroke_history) ? payload.stroke_history : [];
         this.color = Array.isArray(payload.color) ? payload.color : this.color;
-        this.radius = Number(payload.radius || this.radius);
+        this.applyBrushPayload(payload.brush, payload.radius);
         this.decayRate = Number(payload.decay_rate || 0);
 
-        document.getElementById('brush-size').value = this.radius;
-        document.getElementById('brush-size-label').textContent = this.radius;
+        this.syncBrushControls();
         document.getElementById('decay-rate').value = Math.round(this.decayRate * 10);
         document.getElementById('decay-label').textContent = this.decayRate.toFixed(1);
         this.selectColorSwatch(this.color);
@@ -1000,11 +1196,44 @@ class AuroraApp {
         this.updateUndoRedoButtons();
     }
 
+    applyBrushPayload(brush, legacyRadius) {
+        if (brush && typeof brush === 'object') {
+            const shapeAliases = { circle: 'oval', square: 'rectangle' };
+            const shape = shapeAliases[brush.shape] || brush.shape;
+            this.brushShape = ['oval', 'rectangle', 'triangle'].includes(shape) ? shape : 'oval';
+            this.brushWidth = this.clampBrushSize(brush.width);
+            this.brushHeight = this.clampBrushSize(brush.height);
+            this.brushRotation = this.clampRotation(brush.rotation);
+            this.radius = Math.max(this.brushWidth, this.brushHeight);
+            return;
+        }
+
+        const radius = this.clampBrushSize(legacyRadius || this.radius);
+        this.brushShape = 'oval';
+        this.brushWidth = radius;
+        this.brushHeight = radius;
+        this.brushRotation = 0;
+        this.radius = radius;
+    }
+
+    clampBrushSize(value) {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) return 1;
+        return Math.max(1, Math.min(32, Math.round(parsed)));
+    }
+
+    clampRotation(value) {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) return 0;
+        return ((Math.round(parsed) % 360) + 360) % 360;
+    }
+
     selectColorSwatch(color) {
         const target = color.join(',');
         document.querySelectorAll('.color-swatch').forEach((swatch) => {
             swatch.classList.toggle('selected', swatch.dataset.color === target);
         });
+        this.updateBrushPreview();
     }
 
     loadPatternState(payload, metadata = {}) {

@@ -6,10 +6,18 @@
     <title>Aurora - LED Matrix</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/theme/material-darker.min.css">
-    <link rel="stylesheet" href="/static/style.css?v=15">
+    <link rel="stylesheet" href="/static/style.css?v=17">
 </head>
 <body>
     <div id="app">
+        <div id="user-prompt" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="user-prompt-title">
+            <div class="modal-panel">
+                <h2 id="user-prompt-title">Who are you?</h2>
+                <select id="user-prompt-select"></select>
+                <button id="user-prompt-save" class="btn">Continue</button>
+            </div>
+        </div>
+
         <header>
             <h1>Aurora</h1>
             <span id="status" class="status">Connecting...</span>
@@ -101,8 +109,32 @@
                     </div>
 
                     <div class="control-group">
-                        <label>Brush Size: <span id="brush-size-label">1</span></label>
-                        <input type="range" id="brush-size" min="1" max="10" value="1">
+                        <label for="brush-shape">Brush Shape</label>
+                        <select id="brush-shape" class="brush-shape-select">
+                            <option value="oval">Oval</option>
+                            <option value="rectangle">Rectangle</option>
+                            <option value="triangle">Triangle</option>
+                        </select>
+                    </div>
+
+                    <div class="control-group brush-preview-group">
+                        <label>Brush Preview</label>
+                        <canvas id="brush-preview" width="72" height="72"></canvas>
+                    </div>
+
+                    <div class="control-group">
+                        <label>Brush Width: <span id="brush-width-label">1</span></label>
+                        <input type="range" id="brush-width" min="1" max="32" value="1">
+                    </div>
+
+                    <div class="control-group">
+                        <label>Brush Height: <span id="brush-height-label">1</span></label>
+                        <input type="range" id="brush-height" min="1" max="32" value="1">
+                    </div>
+
+                    <div class="control-group">
+                        <label>Rotation: <span id="brush-rotation-label">0</span>&deg;</label>
+                        <input type="range" id="brush-rotation" min="0" max="359" value="0">
                     </div>
 
                     <div class="control-group">
@@ -160,6 +192,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/mode/python/python.min.js"></script>
-    <script src="/static/app.js?v=18"></script>
+    <script src="/static/app.js?v=21"></script>
 </body>
 </html>
