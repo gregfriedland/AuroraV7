@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aurora_web.drawers.base import Drawer, DrawerContext
+from aurora_web.drawers.code_imports import AllowedCodeImports
 
 
 class CustomDrawer(Drawer):
@@ -142,6 +143,7 @@ class CustomDrawer(Drawer):
                 'hasattr': hasattr,
                 'isinstance': isinstance,
                 'print': print,  # For debugging
+                '__import__': AllowedCodeImports.import_module,
             }
         }
 

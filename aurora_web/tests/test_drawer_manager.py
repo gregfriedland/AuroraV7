@@ -100,6 +100,37 @@ class TestDrawerManager:
         manager = DrawerManager(32, 18)
         assert manager.update_drawer_settings({"speed": 15}) is False
 
+    def test_randomize_active_uses_replayable_seed(self):
+        """Seeded randomize should replay the same settings and palette."""
+        manager = DrawerManager(32, 18)
+        manager.register_drawer(OffDrawer(32, 18))
+        manager.set_active_drawer("Off")
+
+        first = manager.randomize_active(seed=42)
+        manager.update_drawer_settings({"speed": 1})
+        manager.current_palette_index = 0
+        second = manager.randomize_active(seed=42)
+
+        assert second["settings"] == first["settings"]
+        assert second["palette_index"] == first["palette_index"]
+
+    def test_seeded_randomize_replays_first_pattern_frame(self):
+        """Seeded randomize should replay the same visible pattern start."""
+        manager = DrawerManager(32, 18)
+        manager.register_drawer(AlienBlobDrawer(32, 18))
+        manager.set_active_drawer("AlienBlob")
+        manager.set_mode("pattern")
+
+        manager.randomize_active(seed=42)
+        first = manager.get_frame(None)
+
+        manager.randomize_active(seed=7)
+        manager.get_frame(None)
+        manager.randomize_active(seed=42)
+        second = manager.get_frame(None)
+
+        np.testing.assert_array_equal(second, first)
+
     def test_set_palette_colors(self):
         """set_palette_colors should update palette."""
         manager = DrawerManager(32, 18)

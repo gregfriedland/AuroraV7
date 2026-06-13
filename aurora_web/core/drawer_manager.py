@@ -51,6 +51,7 @@ class DrawerManager:
         self.frame_num = 0
         self.start_time = time.time()
         self.last_time = self.start_time
+        self._force_zero_delta_once = False
 
         # Auto-rotation state
         self.last_rotation_time = time.time()
@@ -115,6 +116,7 @@ class DrawerManager:
             old_name = self.active_drawer.name if self.active_drawer else None
             self.active_drawer = self.drawers[name]
             self.active_drawer.reset()
+            self.restart_pattern_clock()
             if self._on_drawer_change and old_name != name:
                 self._on_drawer_change(old_name, name)
             return True
@@ -152,8 +154,15 @@ class DrawerManager:
             RGB frame array, shape (height, width, 3)
         """
         current_time = time.time()
-        delta_time = current_time - self.last_time
-        self.last_time = current_time
+        if self._force_zero_delta_once:
+            self.start_time = current_time
+            self.last_time = current_time
+            self.frame_num = 0
+            delta_time = 0.0
+            self._force_zero_delta_once = False
+        else:
+            delta_time = current_time - self.last_time
+            self.last_time = current_time
         self.frame_num += 1
 
         if self.mode == "paint":
@@ -215,6 +224,15 @@ class DrawerManager:
         """Mark that user has interacted, disabling auto-rotation temporarily."""
         self.last_user_interaction = time.time()
 
+    def restart_pattern_clock(self) -> None:
+        """Restart pattern timing so the next generated frame starts at t=0."""
+        now = time.time()
+        self.start_time = now
+        self.last_time = now
+        self.frame_num = 0
+        self.low_entropy_start = None
+        self._force_zero_delta_once = True
+
     def is_auto_rotate_active(self) -> bool:
         """Check if auto-rotation is currently active.
 
@@ -245,6 +263,7 @@ class DrawerManager:
         # Pick a random curated palette
         self.current_palette_index = random.randint(0, Palette.curated_count() - 1)
         self.palette.set_curated(self.current_palette_index)
+        self.restart_pattern_clock()
 
         # Reset rotation timer
         self.last_rotation_time = time.time()
@@ -253,6 +272,36 @@ class DrawerManager:
             "drawer": drawer_name,
             "palette_index": self.current_palette_index,
             "settings": self.active_drawer.get_settings_info() if self.active_drawer else {},
+        }
+
+    def randomize_active(self, seed: int | None = None) -> dict:
+        """Randomize the active drawer settings and palette."""
+        if not self.active_drawer:
+            return {}
+
+        if seed is None:
+            return self._randomize_active_unseeded()
+
+        py_state = random.getstate()
+        np_state = np.random.get_state()
+        try:
+            random.seed(seed)
+            np.random.seed(seed)
+            return self._randomize_active_unseeded()
+        finally:
+            random.setstate(py_state)
+            np.random.set_state(np_state)
+
+    def _randomize_active_unseeded(self) -> dict:
+        self.active_drawer.randomize_settings()
+        self.current_palette_index = random.randint(0, Palette.curated_count() - 1)
+        self.palette.set_curated(self.current_palette_index)
+        self.restart_pattern_clock()
+        self.last_rotation_time = time.time()
+        return {
+            "drawer": self.active_drawer.name,
+            "palette_index": self.current_palette_index,
+            "settings": self.active_drawer.get_settings_info(),
         }
 
     def _update_entropy(self, indices: np.ndarray, current_time: float) -> None:

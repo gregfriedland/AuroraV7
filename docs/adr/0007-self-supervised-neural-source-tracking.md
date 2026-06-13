@@ -175,6 +175,51 @@ Acceptance targets for the first useful V2:
 - hard duo unison source-count accuracy >= 75%;
 - no acceptance decision based on visual display metrics.
 
+## Current Training Result
+
+The first scaled label-only run used the dual-path transformer V2 trainer with
+contiguous sequence training. It was run on 2026-06-13 with:
+
+- epochs: 100;
+- examples: 140 train, 35 validation, 35 test;
+- sequence length: 8 frame endpoints, each with a 30 s context;
+- model dimension: 64;
+- batch size: 2;
+- model parameters: 122,522;
+- validation-tuned activity threshold: 0.20.
+
+Artifacts:
+
+- metrics: `runs/source_tracking_v2_100epoch/20260613-005927/metrics.json`;
+- checkpoint: `runs/source_tracking_v2_100epoch/20260613-005927/checkpoint.pt`;
+- log: `runs/source_tracking_v2_100epoch_logs/train_100epoch.log`.
+
+Aggregate label-only metrics:
+
+| split | loss | source count | activity F1 | family acc | ID switches/min | purity | fragmentation | onset F1 | offset F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| train | 0.168 | 0.975 | 0.987 | 0.994 | 0.000 | 0.989 | 0.000 | 0.921 | 0.929 |
+| validation | 0.204 | 0.986 | 0.995 | 0.920 | 0.000 | 0.962 | 0.000 | 0.943 | 0.971 |
+| test | 0.167 | 0.989 | 0.991 | 0.971 | 0.000 | 1.000 | 0.000 | 0.943 | 0.914 |
+
+Test metrics by suite:
+
+| suite | source count | activity F1 | family acc | ID switches/min | purity |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `single_30s_all_families` | 0.950 | 0.953 | 1.000 | 0.000 | 1.000 |
+| `sequential_handoff` | 0.975 | 0.987 | 0.800 | 0.000 | 1.000 |
+| `duo_interleaved_hard` | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| `duo_unison_hard` | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| `trio_interleaved` | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| `trio_unison` | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| `noise_silence_decay` | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+
+The aggregate test run clears the first-use activity, hard-duo, and identity
+stability targets. The weakest remaining acceptance-relevant point is
+single-source count accuracy at 0.950, which meets the target exactly but leaves
+little margin. Sequential handoff family accuracy is also lower than the other
+test suites at 0.800 and should be tracked in future runs.
+
 ## Consequences
 
 V2 turns source tracking into a supervised label-prediction problem with

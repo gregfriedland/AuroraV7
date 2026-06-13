@@ -8,11 +8,13 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 
 import yaml
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import numpy as np
@@ -37,6 +39,7 @@ from aurora_web.inputs.audio_feed import AudioFeed
 from aurora_web.inputs.video_feed import VideoFeed
 import math
 
+from aurora_web.drawers.code_imports import AllowedCodeImports
 from aurora_web.drawers.custom import CustomDrawer, CustomDrawerLoader, EXAMPLE_DRAWER_YAML
 from aurora_web.drawers.base import Drawer, DrawerContext
 from aurora_web.api import users_router, custom_drawers_router
@@ -99,6 +102,7 @@ class LiveCodeDrawer(Drawer):
                 "bool": bool,
                 "print": print,
                 "round": round,
+                "__import__": AllowedCodeImports.import_module,
             },
         }
         exec(code, namespace)
@@ -122,12 +126,142 @@ class LiveCodeDrawer(Drawer):
         return self._last_frame
 
 
+class CodePanelStore:
+    """Persists the last successfully compiled code-panel program."""
+
+    DEFAULT_CODE = (
+        "# Colors: BLACK, WHITE, RED, GREEN, BLUE,\n"
+        "#   YELLOW, CYAN, MAGENTA, ORANGE, PURPLE,\n"
+        "#   PINK, GRAY\n"
+        "\n"
+        "def draw(canvas, t, dt):\n"
+        "    h, w, _ = canvas.shape\n"
+        "    x = int(t * 5) % w\n"
+        "    y = h // 2\n"
+        "    canvas[y, x] = WHITE\n"
+    )
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def load_default(self) -> str:
+        try:
+            code = self.path.read_text()
+        except FileNotFoundError:
+            return self.DEFAULT_CODE
+        except OSError as e:
+            print(f"[CodePanel] Failed to read {self.path}: {e}")
+            return self.DEFAULT_CODE
+
+        return code if code.strip() else self.DEFAULT_CODE
+
+    def save_last_run(self, code: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_name(f".{self.path.name}.tmp")
+        tmp_path.write_text(code)
+        tmp_path.replace(self.path)
+
+
+class SavedStateStore:
+    """Append-only JSONL store for user-saved app states."""
+
+    USERS = ("Greg", "Kaia", "Max", "Andree", "Guest")
+    TABS = ("paint", "pattern", "code")
+    MAX_RECORD_BYTES = 1_000_000
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def save(self, user: str, tab: str, name: str, payload: dict, metadata: dict | None = None) -> dict:
+        self._validate_user_tab(user, tab)
+        name = self._validate_name(name)
+        metadata = metadata or {}
+        record = {
+            "v": 1,
+            "id": uuid4().hex,
+            "user": user,
+            "tab": tab,
+            "name": name,
+            "datetime": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "metadata": metadata,
+            "payload": payload,
+        }
+        line = json.dumps(record, separators=(",", ":"))
+        if len(line.encode("utf-8")) > self.MAX_RECORD_BYTES:
+            raise ValueError("Saved state is too large")
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a") as f:
+            f.write(line + "\n")
+        return record
+
+    def list(self, user: str, tab: str) -> list[dict]:
+        self._validate_user_tab(user, tab)
+        if not self.path.exists():
+            return []
+
+        items = []
+        with self.path.open() as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if record.get("user") == user and record.get("tab") == tab:
+                    items.append(record)
+        return list(reversed(items))
+
+    def delete(self, record_id: str) -> bool:
+        if not isinstance(record_id, str) or not record_id.strip():
+            raise ValueError("Save id is required")
+        if not self.path.exists():
+            return False
+
+        deleted = False
+        retained_lines = []
+        with self.path.open() as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    retained_lines.append(line)
+                    continue
+                if record.get("id") == record_id:
+                    deleted = True
+                    continue
+                retained_lines.append(line)
+
+        if not deleted:
+            return False
+
+        tmp_path = self.path.with_name(f".{self.path.name}.tmp")
+        with tmp_path.open("w") as f:
+            f.writelines(retained_lines)
+        tmp_path.replace(self.path)
+        return True
+
+    @classmethod
+    def _validate_user_tab(cls, user: str, tab: str) -> None:
+        if user not in cls.USERS:
+            raise ValueError(f"Unknown user: {user}")
+        if tab not in cls.TABS:
+            raise ValueError(f"Unknown tab: {tab}")
+
+    @staticmethod
+    def _validate_name(name: str) -> str:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Save name is required")
+        return name.strip()
+
+
 # Global state
 config: dict = {}
 serial_manager: OutputManager | None = None
 drawer_manager: DrawerManager | None = None
 user_manager: UserManager | None = None
 custom_drawer_loader: CustomDrawerLoader | None = None
+code_panel_store: CodePanelStore | None = None
+saved_state_store: SavedStateStore | None = None
 beat_feed: ExternalBeatFeed | None = None
 audio_feed: AudioFeed | None = None
 video_feed: VideoFeed | None = None
@@ -149,6 +283,8 @@ def load_config(config_path: str = "aurora_web/config.yaml") -> dict:
     # Default config if file doesn't exist
     return {
         "server": {"host": "0.0.0.0", "port": 80},
+        "live_code_path": "./live_code.py",
+        "saved_state_path": "./saved_states.jsonl",
         "matrix": {
             "width": 32,
             "height": 18,
@@ -246,13 +382,15 @@ async def broadcast_bytes(data: bytes):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan - startup and shutdown."""
-    global config, serial_manager, drawer_manager, user_manager, custom_drawer_loader, beat_feed, audio_feed, video_feed, render_task
+    global config, serial_manager, drawer_manager, user_manager, custom_drawer_loader, code_panel_store, saved_state_store, beat_feed, audio_feed, video_feed, render_task
 
     # Load config
     config = load_config()
     matrix_cfg = config.get("matrix", {})
     width = matrix_cfg.get("width", 32)
     height = matrix_cfg.get("height", 18)
+    code_panel_store = CodePanelStore(Path(config.get("live_code_path", "./live_code.py")))
+    saved_state_store = SavedStateStore(Path(config.get("saved_state_path", "./saved_states.jsonl")))
 
     # Initialize user manager
     users_db_path = config.get("users_db", "./users.yaml")
@@ -437,6 +575,51 @@ async def get_status():
     return {"mode": "paint", "active_drawer": None, "drawers": []}
 
 
+@app.get("/api/saves")
+async def list_saved_states(user: str, tab: str):
+    """List saved states for one user and tab."""
+    store = saved_state_store or SavedStateStore(Path(config.get("saved_state_path", "./saved_states.jsonl")))
+    try:
+        return {"items": store.list(user, tab)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/api/saves")
+async def save_state(request: dict):
+    """Append a saved app state to the JSONL store."""
+    store = saved_state_store or SavedStateStore(Path(config.get("saved_state_path", "./saved_states.jsonl")))
+    user = request.get("user")
+    tab = request.get("tab")
+    name = request.get("name")
+    metadata = request.get("metadata") or {}
+    payload = request.get("payload")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="payload must be an object")
+    if not isinstance(metadata, dict):
+        raise HTTPException(status_code=422, detail="metadata must be an object")
+
+    try:
+        record = store.save(user, tab, name, payload, metadata)
+    except ValueError as e:
+        status_code = 413 if "too large" in str(e) else 400
+        raise HTTPException(status_code=status_code, detail=str(e)) from e
+    return {"item": record}
+
+
+@app.delete("/api/saves/{record_id}")
+async def delete_saved_state(record_id: str):
+    """Delete a saved app state by id."""
+    store = saved_state_store or SavedStateStore(Path(config.get("saved_state_path", "./saved_states.jsonl")))
+    try:
+        deleted = store.delete(record_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Saved state not found")
+    return {"deleted": True}
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time communication."""
@@ -520,20 +703,51 @@ async def websocket_endpoint(websocket: WebSocket):
                         drawer_manager.user_interacted()
                         drawer_manager.update_drawer_settings(settings)
 
+                elif msg_type == "load_pattern_state":
+                    if drawer_manager:
+                        drawer_manager.user_interacted()
+                        drawer_name = msg.get("drawer")
+                        if drawer_name:
+                            drawer_manager.set_active_drawer(drawer_name)
+
+                        seed = msg.get("seed")
+                        if seed is not None and drawer_manager.active_drawer:
+                            drawer_manager.randomize_active(int(seed))
+
+                        settings = msg.get("settings", {})
+                        if settings:
+                            drawer_manager.update_drawer_settings(settings)
+
+                        if msg.get("palette_index") is not None:
+                            palette_index = int(msg.get("palette_index", 0))
+                            drawer_manager.current_palette_index = palette_index % Palette.curated_count()
+                            drawer_manager.palette.set_curated(drawer_manager.current_palette_index)
+
+                        drawer_manager.restart_pattern_clock()
+                        await websocket.send_text(json.dumps({
+                            "type": "drawer_changed",
+                            "drawer": drawer_manager.active_drawer.name if drawer_manager.active_drawer else None,
+                            "settings": (
+                                drawer_manager.active_drawer.get_settings_info()
+                                if drawer_manager.active_drawer else {}
+                            ),
+                            "palette_index": drawer_manager.current_palette_index,
+                            "randomize_seed": seed,
+                        }))
+
                 elif msg_type == "randomize_drawer":
                     # Randomize drawer settings and palette
                     if drawer_manager and drawer_manager.active_drawer:
                         drawer_manager.user_interacted()
-                        drawer_manager.active_drawer.randomize_settings()
-                        # Also randomize palette
-                        import random
-                        drawer_manager.current_palette_index = random.randint(0, Palette.curated_count() - 1)
-                        drawer_manager.palette.set_curated(drawer_manager.current_palette_index)
+                        seed = msg.get("seed")
+                        seed = int(seed) if seed is not None else None
+                        result = drawer_manager.randomize_active(seed)
                         await websocket.send_text(json.dumps({
                             "type": "drawer_changed",
-                            "drawer": drawer_manager.active_drawer.name,
-                            "settings": drawer_manager.active_drawer.get_settings_info(),
-                            "palette_index": drawer_manager.current_palette_index
+                            "drawer": result.get("drawer"),
+                            "settings": result.get("settings"),
+                            "palette_index": result.get("palette_index"),
+                            "randomize_seed": seed,
                         }))
 
                 elif msg_type == "set_palette":
@@ -558,6 +772,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     if drawer_manager and code:
                         try:
                             live_drawer = LiveCodeDrawer(width, height, code)
+                            if code_panel_store:
+                                code_panel_store.save_last_run(code)
                             drawer_manager.register_drawer(live_drawer)
                             drawer_manager.set_active_drawer("LiveCode")
                             drawer_manager.set_mode("pattern")
@@ -587,17 +803,10 @@ async def websocket_endpoint(websocket: WebSocket):
                         drawer_manager.user_interacted()
 
                 elif msg_type == "get_code_template":
-                    # Send example draw function code
                     template_code = (
-                        "# Colors: BLACK, WHITE, RED, GREEN, BLUE,\n"
-                        "#   YELLOW, CYAN, MAGENTA, ORANGE, PURPLE,\n"
-                        "#   PINK, GRAY\n"
-                        "\n"
-                        "def draw(canvas, t, dt):\n"
-                        "    h, w, _ = canvas.shape\n"
-                        "    x = int(t * 5) % w\n"
-                        "    y = h // 2\n"
-                        "    canvas[y, x] = WHITE\n"
+                        code_panel_store.load_default()
+                        if code_panel_store
+                        else CodePanelStore.DEFAULT_CODE
                     )
                     await websocket.send_text(json.dumps({
                         "type": "code_template",

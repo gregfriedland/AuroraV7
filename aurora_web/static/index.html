@@ -6,7 +6,7 @@
     <title>Aurora - LED Matrix</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/theme/material-darker.min.css">
-    <link rel="stylesheet" href="/static/style.css?v=10">
+    <link rel="stylesheet" href="/static/style.css?v=13">
 </head>
 <body>
     <div id="app">
@@ -23,34 +23,56 @@
                 <button id="mode-code" class="mode-btn">Code</button>
             </div>
 
-            <!-- Canvas Container (visible in paint mode) -->
-            <div id="canvas-container">
-                <canvas id="paint-canvas"></canvas>
+            <div id="save-bar">
+                <label for="user-select">User</label>
+                <select id="user-select">
+                    <option value="Greg">Greg</option>
+                    <option value="Kaia">Kaia</option>
+                    <option value="Max">Max</option>
+                    <option value="Andree">Andree</option>
+                    <option value="Guest">Guest</option>
+                </select>
+                <input id="save-name-input" type="text" placeholder="Name" required>
+                <button id="save-state-btn" class="btn">Save</button>
             </div>
 
-            <!-- Content Area (visible in pattern and code modes) -->
-            <div id="content-area" class="hidden">
-                <!-- Code Editor (visible in code mode only) -->
-                <div id="code-container" class="hidden">
-                    <div class="code-header">
-                        <span class="code-sig">def draw(canvas, t, dt) &mdash; canvas: uint8[h,w,3]</span>
-                        <button id="run-code-btn" class="btn btn-run">&#9654; Run</button>
-                        <button id="stop-code-btn" class="btn btn-stop" disabled>&#9632; Stop</button>
+            <div id="display-row">
+                <div id="visual-pane">
+                    <!-- Canvas Container (visible in paint mode) -->
+                    <div id="canvas-container">
+                        <canvas id="paint-canvas"></canvas>
                     </div>
-                    <div class="code-body">
-                        <div class="code-editor-wrap">
-                            <textarea id="code-editor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-                            <div id="code-error" class="code-error hidden"></div>
+
+                    <!-- Content Area (visible in pattern and code modes) -->
+                    <div id="content-area" class="hidden">
+                        <!-- Code Editor (visible in code mode only) -->
+                        <div id="code-container" class="hidden">
+                            <div class="code-header">
+                                <span class="code-sig">def draw(canvas, t, dt) &mdash; canvas: uint8[h,w,3]</span>
+                                <button id="run-code-btn" class="btn btn-run">&#9654; Run</button>
+                                <button id="stop-code-btn" class="btn btn-stop" disabled>&#9632; Stop</button>
+                                <button id="clear-code-btn" class="btn">Clear</button>
+                            </div>
+                            <div class="code-body">
+                                <div class="code-editor-wrap">
+                                    <textarea id="code-editor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+                                    <div id="code-error" class="code-error hidden"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Preview Canvas (shared between pattern and code modes) -->
+                        <div id="preview-container">
+                            <canvas id="preview-canvas"></canvas>
+                            <div id="preview-label">
+                                <span id="current-pattern-name">--</span>
+                            </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Preview Canvas (shared between pattern and code modes) -->
-                <div id="preview-container">
-                    <canvas id="preview-canvas"></canvas>
-                    <div id="preview-label">
-                        <span id="current-pattern-name">--</span>
-                    </div>
+                <div id="saved-widget">
+                    <div id="saved-list"></div>
                 </div>
             </div>
 
@@ -137,6 +159,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/mode/python/python.min.js"></script>
-    <script src="/static/app.js?v=13"></script>
+    <script src="/static/app.js?v=16"></script>
 </body>
 </html>

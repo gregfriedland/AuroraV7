@@ -23,6 +23,8 @@ canvas:
   decay_rate: 0.0  # 0 = permanent paint, >0 = fade rate per second
 
 default_drawer: "SignalGrid"  # drawer selected on startup; falls back to random if unavailable
+live_code_path: "./live_code.py"  # last successful Code tab program, reused as next default
+saved_state_path: "./saved_states.jsonl"  # append-only saves from Paint, Pattern, and Code tabs
 
 inputs:
   beats:

@@ -18,6 +18,8 @@ class TestLoadConfig:
         assert config["server"]["port"] == 80
         assert config["matrix"]["width"] == 32
         assert config["matrix"]["height"] == 18
+        assert config["live_code_path"] == "./live_code.py"
+        assert config["saved_state_path"] == "./saved_states.jsonl"
 
     def test_load_config_from_file(self, tmp_path):
         """load_config should load from YAML file."""
@@ -34,6 +36,190 @@ matrix:
         assert config["server"]["port"] == 9000
         assert config["matrix"]["width"] == 64
         assert config["matrix"]["height"] == 32
+
+
+class TestLiveCodeDrawer:
+    """Tests for the browser code panel drawer."""
+
+    def test_code_can_import_allowed_modules(self):
+        """Live code should be able to import documented math modules."""
+        from aurora_web.drawers.base import DrawerContext
+        from aurora_web.main import LiveCodeDrawer
+
+        code = """
+import math
+import numpy as np
+
+def draw(canvas, t, dt):
+    canvas[:, :] = np.array([int(math.sqrt(81)), 2, 3], dtype=np.uint8)
+"""
+        drawer = LiveCodeDrawer(width=2, height=2, code=code)
+        ctx = DrawerContext(width=2, height=2, frame_num=0, time=0.0, delta_time=0.016)
+
+        result = drawer.draw(ctx)
+
+        assert result.shape == (2, 2, 3)
+        assert np.all(result == np.array([9, 2, 3], dtype=np.uint8))
+
+    def test_code_rejects_unlisted_imports(self):
+        """Live code should not get unrestricted import access."""
+        from aurora_web.main import LiveCodeDrawer
+
+        code = """
+import os
+
+def draw(canvas, t, dt):
+    canvas[:, :] = 0
+"""
+        with pytest.raises(ImportError, match="Only these imports are available"):
+            LiveCodeDrawer(width=2, height=2, code=code)
+
+
+class TestCodePanelStore:
+    """Tests for persisted code-panel defaults."""
+
+    def test_load_default_uses_template_when_missing(self, tmp_path):
+        """Missing saved code should fall back to the built-in pixel scanner."""
+        from aurora_web.main import CodePanelStore
+
+        store = CodePanelStore(tmp_path / "live_code.py")
+
+        assert "def draw(canvas, t, dt):" in store.load_default()
+        assert "canvas[y, x] = WHITE" in store.load_default()
+
+    def test_save_last_run_becomes_default(self, tmp_path):
+        """Saved code should become the next default code-tab value."""
+        from aurora_web.main import CodePanelStore
+
+        code = """
+import math
+
+def draw(canvas, t, dt):
+    canvas[:, :] = int(math.sqrt(81))
+"""
+        store = CodePanelStore(tmp_path / "state" / "live_code.py")
+
+        store.save_last_run(code)
+
+        assert store.load_default() == code
+
+    def test_empty_saved_code_uses_template(self, tmp_path):
+        """An empty saved file should not blank the code editor."""
+        from aurora_web.main import CodePanelStore
+
+        path = tmp_path / "live_code.py"
+        path.write_text("")
+        store = CodePanelStore(path)
+
+        assert store.load_default() == CodePanelStore.DEFAULT_CODE
+
+
+class TestSavedStateStore:
+    """Tests for user-scoped saved app states."""
+
+    def test_save_and_list_filters_by_user_and_tab(self, tmp_path):
+        """Saved state rows should be filtered by both user and tab."""
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+        greg_paint = store.save(
+            "Greg",
+            "paint",
+            "Sketch",
+            {"pixels": [1, 2, 3]},
+            {"randomize_seed": 42},
+        )
+        store.save("Kaia", "paint", "Kaia Sketch", {"pixels": [4, 5, 6]})
+        store.save("Greg", "code", "Code One", {"code": "def draw(canvas, t, dt): pass"})
+
+        items = store.list("Greg", "paint")
+
+        assert items == [greg_paint]
+        assert items[0]["user"] == "Greg"
+        assert items[0]["tab"] == "paint"
+        assert items[0]["name"] == "Sketch"
+        assert items[0]["metadata"]["randomize_seed"] == 42
+        assert items[0]["datetime"].endswith("Z")
+        assert items[0]["v"] == 1
+
+    def test_list_returns_newest_first(self, tmp_path):
+        """Most recent saves should appear first in the UI list."""
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+        first = store.save("Guest", "pattern", "First", {"drawer": "AlienBlob"})
+        second = store.save("Guest", "pattern", "Second", {"drawer": "Bzr"})
+
+        assert store.list("Guest", "pattern") == [second, first]
+
+    def test_delete_removes_one_saved_state(self, tmp_path):
+        """Deleting a saved state should remove only the matching row."""
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+        first = store.save("Guest", "pattern", "First", {"drawer": "AlienBlob"})
+        second = store.save("Guest", "pattern", "Second", {"drawer": "Bzr"})
+
+        assert store.delete(first["id"]) is True
+        assert store.list("Guest", "pattern") == [second]
+        assert store.delete(first["id"]) is False
+
+    def test_rejects_unknown_user_or_tab(self, tmp_path):
+        """The store should only accept known users and tabs."""
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+
+        with pytest.raises(ValueError, match="Unknown user"):
+            store.save("Someone", "paint", "Bad", {})
+        with pytest.raises(ValueError, match="Unknown tab"):
+            store.save("Greg", "other", "Bad", {})
+
+    def test_rejects_blank_name(self, tmp_path):
+        """Saved state rows should require a user-visible name."""
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+
+        with pytest.raises(ValueError, match="Save name is required"):
+            store.save("Greg", "paint", " ", {})
+
+    def test_rejects_oversized_record(self, tmp_path, monkeypatch):
+        """Oversized rows should not be appended to disk."""
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+        monkeypatch.setattr(SavedStateStore, "MAX_RECORD_BYTES", 10)
+
+        with pytest.raises(ValueError, match="too large"):
+            store.save("Greg", "code", "Big", {"code": "x" * 100})
+
+        assert not store.path.exists()
+
+    def test_save_and_list_route_handlers_use_store(self, tmp_path, monkeypatch):
+        """The save/list API handlers should write and return JSONL records."""
+        import asyncio
+        import aurora_web.main as main_module
+        from aurora_web.main import SavedStateStore
+
+        store = SavedStateStore(tmp_path / "saved_states.jsonl")
+        monkeypatch.setattr(main_module, "saved_state_store", store)
+
+        saved = asyncio.run(main_module.save_state({
+            "user": "Greg",
+            "tab": "code",
+            "name": "Code Save",
+            "metadata": {"randomize_seed": 42},
+            "payload": {"code": "def draw(canvas, t, dt): pass"},
+        }))
+        listed = asyncio.run(main_module.list_saved_states("Greg", "code"))
+        deleted = asyncio.run(main_module.delete_saved_state(saved["item"]["id"]))
+        listed_after_delete = asyncio.run(main_module.list_saved_states("Greg", "code"))
+
+        assert listed["items"] == [saved["item"]]
+        assert listed["items"][0]["metadata"]["randomize_seed"] == 42
+        assert deleted == {"deleted": True}
+        assert listed_after_delete["items"] == []
 
 
 class TestFastAPIEndpoints:

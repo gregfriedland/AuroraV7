@@ -101,6 +101,38 @@ class TestCustomDrawer:
         # Results should be different due to time-based animation
         assert not np.array_equal(result1, result2)
 
+    def test_code_can_import_allowed_modules(self):
+        """Custom drawer code should be able to import documented math modules."""
+        yaml_content = """
+name: "Import Drawer"
+code: |
+  import math
+  import numpy as numpy
+
+  def draw(width, height, ctx, settings, palette_size):
+      value = int(math.sqrt(81))
+      return numpy.full((height, width), value, dtype=numpy.int32)
+"""
+        drawer = CustomDrawer.from_yaml_string(yaml_content, width=4, height=3)
+        ctx = DrawerContext(width=4, height=3, frame_num=0, time=0.0, delta_time=0.016)
+
+        result = drawer.draw(ctx)
+
+        assert np.all(result == 9)
+
+    def test_code_rejects_unlisted_imports(self):
+        """Custom drawer code should not get unrestricted import access."""
+        yaml_content = """
+name: "Bad Import Drawer"
+code: |
+  import os
+
+  def draw(width, height, ctx, settings, palette_size):
+      return np.zeros((height, width), dtype=np.int32)
+"""
+        with pytest.raises(ValueError, match="Only these imports are available"):
+            CustomDrawer.from_yaml_string(yaml_content, width=4, height=3)
+
     def test_update_settings(self):
         """update_settings() should update drawer settings."""
         drawer = CustomDrawer.from_yaml_string(

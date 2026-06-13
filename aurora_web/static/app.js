@@ -24,6 +24,10 @@ class AuroraApp {
         // Available drawers
         this.drawers = [];
         this.activeDrawer = null;
+        this.currentUser = "Greg";
+        this.savedItems = [];
+        this.nextRandomizeSeed = 42;
+        this.lastRandomizeSeed = null;
 
         // Float buffer for smooth fading
         this.floatBuffer = null;
@@ -77,7 +81,10 @@ class AuroraApp {
             this.handlePointerEnd();
         });
 
-        window.addEventListener('resize', () => this.updateCanvasSize());
+        window.addEventListener('resize', () => {
+            this.updateCanvasSize();
+            this.updatePreviewCanvasSize();
+        });
     }
 
     updateCanvasSize() {
@@ -131,6 +138,8 @@ class AuroraApp {
         // Recalculate canvas size when switching to paint mode
         if (mode === 'paint') {
             requestAnimationFrame(() => this.updateCanvasSize());
+        } else {
+            requestAnimationFrame(() => this.updatePreviewCanvasSize());
         }
 
         // Refresh CodeMirror when code tab becomes visible
@@ -146,6 +155,8 @@ class AuroraApp {
             const serverMode = mode === 'code' ? 'pattern' : mode;
             this.sendMessage({ type: 'set_mode', mode: serverMode });
         }
+
+        this.refreshSavedItems();
     }
 
     setupControls() {
@@ -191,6 +202,15 @@ class AuroraApp {
         });
         this.updateUndoRedoButtons();
 
+        document.getElementById('user-select').addEventListener('change', (e) => {
+            this.currentUser = e.target.value;
+            this.refreshSavedItems();
+        });
+
+        document.getElementById('save-state-btn').addEventListener('click', () => {
+            this.saveCurrentState();
+        });
+
         // Drawer select
         document.getElementById('drawer-select').addEventListener('change', (e) => {
             const drawerName = e.target.value;
@@ -201,7 +221,10 @@ class AuroraApp {
 
         // Randomize button
         document.getElementById('randomize-btn').addEventListener('click', () => {
-            this.sendMessage({ type: 'randomize_drawer' });
+            const seed = this.nextRandomizeSeed;
+            this.lastRandomizeSeed = seed;
+            this.nextRandomizeSeed += 1;
+            this.sendMessage({ type: 'randomize_drawer', seed: seed });
         });
 
         // Palette slider
@@ -239,6 +262,11 @@ class AuroraApp {
             this.stopCode();
         });
 
+        // Clear button
+        document.getElementById('clear-code-btn').addEventListener('click', () => {
+            this.clearCode();
+        });
+
         // Code palette slider
         const codePaletteSlider = document.getElementById('code-palette-slider');
         const codePaletteLabel = document.getElementById('code-palette-label');
@@ -253,11 +281,16 @@ class AuroraApp {
         console.log('updatePaletteSlider called:', index, count);
         const slider = document.getElementById('palette-slider');
         const label = document.getElementById('palette-label');
+        const codeSlider = document.getElementById('code-palette-slider');
+        const codeLabel = document.getElementById('code-palette-label');
         if (count !== undefined) {
             slider.max = count - 1;
+            codeSlider.max = count - 1;
         }
         slider.value = index;
         label.textContent = index;
+        codeSlider.value = index;
+        codeLabel.textContent = index;
     }
 
     populateDrawerSelect(drawers) {
@@ -493,6 +526,9 @@ class AuroraApp {
                 if (msg.palette_index !== undefined) {
                     this.updatePaletteSlider(msg.palette_index);
                 }
+                if (msg.randomize_seed !== undefined && msg.randomize_seed !== null) {
+                    this.lastRandomizeSeed = msg.randomize_seed;
+                }
                 break;
 
             case 'auto_rotated':
@@ -714,6 +750,283 @@ class AuroraApp {
         if (redoBtn) redoBtn.disabled = this.redoStack.length === 0;
     }
 
+    // --- Saved States ---
+
+    getCurrentTab() {
+        return this.mode === 'code' ? 'code' : this.mode;
+    }
+
+    getPatternSettingsPayload() {
+        const settings = {};
+        document.querySelectorAll('#drawer-settings input[data-setting]').forEach((input) => {
+            settings[input.dataset.setting] = Number(input.value);
+        });
+        return settings;
+    }
+
+    buildSavePayload() {
+        const tab = this.getCurrentTab();
+        if (tab === 'paint') {
+            return {
+                width: this.matrixWidth,
+                height: this.matrixHeight,
+                pixels: Array.from(this.floatBuffer || [], (value) => Math.round(value * 1000) / 1000),
+                stroke_history: this.strokeHistory,
+                color: this.color,
+                radius: this.radius,
+                decay_rate: this.decayRate,
+            };
+        }
+
+        if (tab === 'pattern') {
+            return {
+                drawer: document.getElementById('drawer-select').value,
+                settings: this.getPatternSettingsPayload(),
+                palette_index: Number(document.getElementById('palette-slider').value),
+            };
+        }
+
+        return {
+            code: this.codeMirror.getValue(),
+            palette_index: Number(document.getElementById('code-palette-slider').value),
+        };
+    }
+
+    buildSaveMetadata() {
+        if (this.getCurrentTab() !== 'pattern' || this.lastRandomizeSeed === null) {
+            return {};
+        }
+        return { randomize_seed: this.lastRandomizeSeed };
+    }
+
+    async saveCurrentState() {
+        const saveBtn = document.getElementById('save-state-btn');
+        const nameInput = document.getElementById('save-name-input');
+        const saveName = nameInput.value.trim();
+        if (!saveName) {
+            nameInput.reportValidity();
+            nameInput.focus();
+            return;
+        }
+
+        const originalText = saveBtn.textContent;
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving';
+
+        try {
+            const response = await fetch('/api/saves', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    user: this.currentUser,
+                    tab: this.getCurrentTab(),
+                    name: saveName,
+                    metadata: this.buildSaveMetadata(),
+                    payload: this.buildSavePayload(),
+                }),
+            });
+            if (!response.ok) {
+                throw new Error(await response.text());
+            }
+            await this.refreshSavedItems();
+            nameInput.value = '';
+            saveBtn.textContent = 'Saved';
+            setTimeout(() => { saveBtn.textContent = originalText; }, 700);
+        } catch (error) {
+            console.error('Save failed:', error);
+            saveBtn.textContent = 'Error';
+            setTimeout(() => { saveBtn.textContent = originalText; }, 1200);
+        } finally {
+            saveBtn.disabled = false;
+        }
+    }
+
+    async refreshSavedItems() {
+        const listEl = document.getElementById('saved-list');
+        if (!listEl) return;
+
+        listEl.innerHTML = '<span class="saved-empty">Loading</span>';
+        const params = new URLSearchParams({
+            user: this.currentUser,
+            tab: this.getCurrentTab(),
+        });
+
+        try {
+            const response = await fetch(`/api/saves?${params.toString()}`);
+            if (!response.ok) {
+                throw new Error(await response.text());
+            }
+            const data = await response.json();
+            this.savedItems = data.items || [];
+            this.renderSavedItems();
+        } catch (error) {
+            console.error('Saved item refresh failed:', error);
+            listEl.innerHTML = '<span class="saved-error">Unavailable</span>';
+        }
+    }
+
+    renderSavedItems() {
+        const listEl = document.getElementById('saved-list');
+        listEl.innerHTML = '';
+
+        if (this.savedItems.length === 0) {
+            listEl.innerHTML = '<span class="saved-empty">No saves</span>';
+            return;
+        }
+
+        this.savedItems.forEach((item) => {
+            const row = document.createElement('div');
+            row.className = 'saved-item';
+
+            const meta = document.createElement('span');
+            meta.className = 'saved-meta';
+            meta.textContent = `${item.name || 'Untitled'} · ${item.user} · ${this.formatSavedDate(item.datetime)}`;
+
+            const loadBtn = document.createElement('button');
+            loadBtn.className = 'btn btn-load';
+            loadBtn.textContent = 'Load';
+            loadBtn.addEventListener('click', () => this.loadSavedItem(item));
+
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'btn btn-delete';
+            deleteBtn.textContent = 'X';
+            deleteBtn.title = 'Delete save';
+            deleteBtn.addEventListener('click', () => this.deleteSavedItem(item));
+
+            const actions = document.createElement('div');
+            actions.className = 'saved-actions';
+            actions.appendChild(loadBtn);
+            actions.appendChild(deleteBtn);
+
+            row.appendChild(meta);
+            row.appendChild(actions);
+            listEl.appendChild(row);
+        });
+    }
+
+    async deleteSavedItem(item) {
+        const name = item.name || 'Untitled';
+        if (!confirm(`Delete "${name}"?`)) {
+            return;
+        }
+
+        try {
+            const response = await fetch(`/api/saves/${encodeURIComponent(item.id)}`, {
+                method: 'DELETE',
+            });
+            if (!response.ok) {
+                throw new Error(await response.text());
+            }
+            await this.refreshSavedItems();
+        } catch (error) {
+            console.error('Delete failed:', error);
+            alert('Delete failed.');
+        }
+    }
+
+    formatSavedDate(value) {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return value || '';
+        return date.toLocaleString([], {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+        });
+    }
+
+    loadSavedItem(item) {
+        if (!item || !item.payload) return;
+        if (item.tab === 'paint') {
+            this.loadPaintState(item.payload);
+        } else if (item.tab === 'pattern') {
+            if (item.metadata?.randomize_seed !== undefined) {
+                this.lastRandomizeSeed = item.metadata.randomize_seed;
+            }
+            this.loadPatternState(item.payload, item.metadata || {});
+        } else if (item.tab === 'code') {
+            this.loadCodeState(item.payload);
+        }
+    }
+
+    loadPaintState(payload) {
+        if (payload.width !== this.matrixWidth || payload.height !== this.matrixHeight) {
+            alert('Saved paint dimensions do not match this matrix.');
+            return;
+        }
+
+        const expectedLength = this.matrixWidth * this.matrixHeight * 3;
+        if (!Array.isArray(payload.pixels) || payload.pixels.length !== expectedLength) {
+            alert('Saved paint pixels are invalid.');
+            return;
+        }
+
+        this.floatBuffer = new Float32Array(payload.pixels);
+        this.undoStack = [];
+        this.redoStack = [];
+        this.strokeHistory = Array.isArray(payload.stroke_history) ? payload.stroke_history : [];
+        this.color = Array.isArray(payload.color) ? payload.color : this.color;
+        this.radius = Number(payload.radius || this.radius);
+        this.decayRate = Number(payload.decay_rate || 0);
+
+        document.getElementById('brush-size').value = this.radius;
+        document.getElementById('brush-size-label').textContent = this.radius;
+        document.getElementById('decay-rate').value = Math.round(this.decayRate * 10);
+        document.getElementById('decay-label').textContent = this.decayRate.toFixed(1);
+        this.selectColorSwatch(this.color);
+        this.renderBufferToCanvas();
+        this.sendCanvasFrame();
+        this.updateUndoRedoButtons();
+    }
+
+    selectColorSwatch(color) {
+        const target = color.join(',');
+        document.querySelectorAll('.color-swatch').forEach((swatch) => {
+            swatch.classList.toggle('selected', swatch.dataset.color === target);
+        });
+    }
+
+    loadPatternState(payload, metadata = {}) {
+        if (payload.drawer) {
+            document.getElementById('drawer-select').value = payload.drawer;
+            document.getElementById('current-pattern-name').textContent = payload.drawer;
+        }
+        if (payload.palette_index !== undefined) {
+            this.updatePaletteSlider(payload.palette_index);
+        }
+        if (payload.settings) {
+            setTimeout(() => this.applyPatternSettingsToControls(payload.settings), 100);
+        }
+        this.sendMessage({
+            type: 'load_pattern_state',
+            drawer: payload.drawer,
+            settings: payload.settings || {},
+            palette_index: payload.palette_index,
+            seed: metadata.randomize_seed,
+        });
+    }
+
+    applyPatternSettingsToControls(settings) {
+        Object.entries(settings).forEach(([key, value]) => {
+            const input = document.querySelector(`#drawer-settings input[data-setting="${key}"]`);
+            const label = document.getElementById(`setting-${key}-label`);
+            if (input) input.value = value;
+            if (label) label.textContent = value;
+        });
+    }
+
+    loadCodeState(payload) {
+        this.setMode('code');
+        this.codeMirror.setValue(payload.code || '');
+        this.codeTemplateLoaded = true;
+        if (payload.palette_index !== undefined) {
+            this.updatePaletteSlider(payload.palette_index);
+            this.sendMessage({ type: 'set_palette', index: payload.palette_index });
+        }
+        this.codeMirror.focus();
+    }
+
     // --- Preview Canvas ---
 
     setupPreviewCanvas() {
@@ -723,8 +1036,14 @@ class AuroraApp {
     }
 
     updatePreviewCanvasSize() {
-        // Scale preview to a reasonable size while maintaining aspect ratio
-        const previewScale = 8;
+        const container = document.getElementById('preview-container');
+        const maxWidth = container.clientWidth * 0.86;
+        const maxHeight = Math.max(1, container.clientHeight - 72);
+        if (maxWidth <= 0 || maxHeight <= 0) return;
+
+        const scaleX = maxWidth / this.matrixWidth;
+        const scaleY = maxHeight / this.matrixHeight;
+        const previewScale = Math.max(1, Math.floor(Math.min(scaleX, scaleY)));
         this.previewCanvas.width = this.matrixWidth * previewScale;
         this.previewCanvas.height = this.matrixHeight * previewScale;
         this.previewScale = previewScale;
@@ -808,6 +1127,14 @@ class AuroraApp {
         this.sendMessage({ type: 'stop_code' });
         const stopBtn = document.getElementById('stop-code-btn');
         stopBtn.disabled = true;
+    }
+
+    clearCode() {
+        this.codeMirror.setValue('');
+        const errorEl = document.getElementById('code-error');
+        errorEl.classList.add('hidden');
+        errorEl.textContent = '';
+        this.codeMirror.focus();
     }
 
     handleCodeTemplate(msg) {
