@@ -1,0 +1,66 @@
+server:
+  host: "0.0.0.0"
+  port: 80
+
+matrix:
+  width: 640
+  height: 384
+  output_driver: "rgbmatrix"
+  fps: 35
+  gamma: 1.0
+
+  rgbmatrix:
+    # 30 panels: 5 columns x 6 rows, each panel 128 x 64 px.
+    # The hardware is three parallel HUB75 chains, each chained through
+    # two physical rows of five panels in a U-shaped serpentine path.
+    rows: 64
+    cols: 128
+    chain_length: 10
+    parallel: 3
+    pixel_mapper_config: "U-mapper"
+
+    hardware_mapping: "regular"
+    # SPWM panel family: observed panel markings are 6373C + 32019.
+    # The kingdo9 SPWM fork documents this family as FM6373 / DP32019B.
+    # Physical bring-up required the hzeller active-3 adapter E line soldered
+    # to HUB75 pin 8, with pin 4 grounded.
+    panel_type: "fm6373"
+    spwm_row_address_type: 0
+
+    gpio_slowdown: 0
+    brightness: 50
+    pwm_bits: 11
+    pwm_dither_bits: 0
+    limit_refresh_rate_hz: 60
+    rp1_pio: 0
+    show_refresh_rate: false
+    luminance_correct: true
+    swap_framerate_fraction: 1
+
+    # Runtime scheduling is configured by install/aurora-web.service and
+    # install/configure-pi-timing.sh:
+    # - Aurora web/rendering runs under taskset on CPU cores 0-2.
+    # - CPU core 3 is isolated at boot for the hzeller refresh thread.
+    # - CAP_SYS_NICE lets rpi-rgb-led-matrix raise refresh-thread priority.
+    # - aurora-performance-governor.service keeps the CPU governor at performance.
+
+canvas:
+  decay_rate: 0.0
+
+default_drawer: "SignalGrid"
+live_code_path: "./live_code.py"
+saved_state_path: "./saved_states.jsonl"
+
+inputs:
+  beats:
+    findBeatsCmd: ""
+    onset_duration: 0.2
+  audio:
+    enabled: true
+    source: "mac:BlackHole 2ch"
+    beat_tracker: "internal"
+    latency_ms: 60
+    source_lambda: 0.35
+  video:
+    device: 0
+    enable_face_detection: false

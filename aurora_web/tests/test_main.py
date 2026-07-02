@@ -37,6 +37,25 @@ matrix:
         assert config["matrix"]["width"] == 64
         assert config["matrix"]["height"] == 32
 
+    def test_load_config_uses_env_path(self, tmp_path, monkeypatch):
+        """AURORA_CONFIG should select the runtime config file."""
+        config_file = tmp_path / "env_config.yaml"
+        config_file.write_text("""
+server:
+  host: "127.0.0.1"
+  port: 9100
+matrix:
+  width: 640
+  height: 384
+""")
+        monkeypatch.setenv("AURORA_CONFIG", str(config_file))
+
+        config = load_config()
+
+        assert config["server"]["port"] == 9100
+        assert config["matrix"]["width"] == 640
+        assert config["matrix"]["height"] == 384
+
 
 class TestLiveCodeDrawer:
     """Tests for the browser code panel drawer."""

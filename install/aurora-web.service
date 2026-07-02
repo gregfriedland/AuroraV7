@@ -6,7 +6,7 @@ After=network.target
 Type=simple
 User=debian
 WorkingDirectory=/home/debian/AuroraV7
-ExecStart=/home/debian/AuroraV7/.venv/bin/python -m uvicorn aurora_web.main:app --host 0.0.0.0 --port 80
+ExecStart=/usr/bin/taskset -c 0-2 /home/debian/AuroraV7/.venv/bin/python -m uvicorn aurora_web.main:app --host 0.0.0.0 --port 80
 Restart=always
 RestartSec=5
 StandardOutput=journal
@@ -15,11 +15,15 @@ StandardError=journal
 # Give access to serial port
 SupplementaryGroups=dialout
 
-# Allow binding to privileged port 80
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+# Allow binding to privileged port 80 and let rpi-rgb-led-matrix raise the
+# timing-sensitive refresh thread priority.
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SYS_NICE
+LimitRTPRIO=95
 
 # Environment
 Environment="PYTHONUNBUFFERED=1"
+Environment="AURORA_CONFIG=config/hub75-30-panel-rgbmatrix.yaml"
 
 [Install]
 WantedBy=multi-user.target

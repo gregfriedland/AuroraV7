@@ -12,3 +12,4 @@ __pycache__/
 runs/
 live_code.py
 saved_states.jsonl
+run_260627_spwm_panel_test/*.tar.gz

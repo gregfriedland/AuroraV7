@@ -84,6 +84,28 @@ inputs:
     device: 0
 ```
 
+For the 30-panel HUB75 wall driven directly through hzeller
+`rpi-rgb-led-matrix`, use the checked-in panel config:
+
+```bash
+AURORA_CONFIG=config/hub75-30-panel-rgbmatrix.yaml uv run uvicorn aurora_web.main:app --host 0.0.0.0 --port 80
+```
+
+The Raspberry Pi systemd install also applies HUB75 timing isolation:
+
+- starts Aurora under `taskset -c 0-2`, keeping normal web/rendering work off CPU 3
+- adds `isolcpus=3 nohz_full=3 rcu_nocbs=3` to the Pi boot command line
+- grants `CAP_SYS_NICE` so `rpi-rgb-led-matrix` can raise its refresh-thread priority
+- enables `aurora-performance-governor.service` to keep CPU frequency scaling in `performance`
+
+Run only the timing setup with:
+
+```bash
+sudo ./install/configure-pi-timing.sh
+```
+
+Reboot after the first run so the isolated CPU boot options take effect.
+
 ## Running
 
 ### Development

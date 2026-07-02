@@ -15,16 +15,59 @@ from .shared_frame import SharedFrame
 class RgbMatrixOptionsBuilder:
     """Build rpi-rgb-led-matrix options from Aurora matrix config."""
 
-    OPTIONAL_FIELDS = (
+    INT_FIELDS = (
         "pwm_bits",
         "pwm_lsb_nanoseconds",
         "pwm_dither_bits",
-        "brightness",
         "limit_refresh_rate_hz",
         "scan_mode",
         "multiplexing",
         "row_address_type",
+        "spwm_row_address_type",
+        "spwm_scan_rows",
+        "spwm_register_config",
+        "rp1_pio",
+        "daemon",
     )
+    BOOL_FIELDS = (
+        "disable_hardware_pulsing",
+        "inverse_colors",
+        "drop_privileges",
+    )
+    STRING_FIELDS = (
+        "led_rgb_sequence",
+        "pixel_mapper_config",
+        "panel_type",
+        "drop_priv_user",
+        "drop_priv_group",
+    )
+    OPTIONAL_FIELDS = (
+        "brightness",
+        *INT_FIELDS,
+        *BOOL_FIELDS,
+        *STRING_FIELDS,
+    )
+    BASE_FIELDS = (
+        "rows",
+        "cols",
+        "chain_length",
+        "parallel",
+        "hardware_mapping",
+        "gpio_slowdown",
+        "show_refresh_rate",
+        "luminance_correct",
+        "swap_framerate_fraction",
+    )
+
+    @staticmethod
+    def _normalize_bool(value: Any) -> bool:
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in ("1", "true", "yes", "on"):
+                return True
+            if lowered in ("0", "false", "no", "off"):
+                return False
+        return bool(value)
 
     @staticmethod
     def normalize_config(matrix_config: dict[str, Any]) -> dict[str, Any]:
@@ -38,6 +81,16 @@ class RgbMatrixOptionsBuilder:
         chain_length = int(rgbmatrix_config.get("chain_length", max(1, width // cols)))
         parallel = int(rgbmatrix_config.get("parallel", max(1, height // rows)))
 
+        supported_fields = set(RgbMatrixOptionsBuilder.BASE_FIELDS) | set(
+            RgbMatrixOptionsBuilder.OPTIONAL_FIELDS
+        )
+        unknown_fields = sorted(set(rgbmatrix_config) - supported_fields)
+        if unknown_fields:
+            raise ValueError(
+                "Unknown rgbmatrix config option(s): "
+                + ", ".join(unknown_fields)
+            )
+
         normalized = {
             "rows": rows,
             "cols": cols,
@@ -45,19 +98,26 @@ class RgbMatrixOptionsBuilder:
             "parallel": parallel,
             "hardware_mapping": rgbmatrix_config.get("hardware_mapping", "regular"),
             "gpio_slowdown": int(rgbmatrix_config.get("gpio_slowdown", 2)),
-            "show_refresh_rate": bool(rgbmatrix_config.get("show_refresh_rate", False)),
-            "luminance_correct": bool(rgbmatrix_config.get("luminance_correct", True)),
+            "show_refresh_rate": RgbMatrixOptionsBuilder._normalize_bool(
+                rgbmatrix_config.get("show_refresh_rate", False)
+            ),
+            "luminance_correct": RgbMatrixOptionsBuilder._normalize_bool(
+                rgbmatrix_config.get("luminance_correct", True)
+            ),
             "swap_framerate_fraction": int(rgbmatrix_config.get("swap_framerate_fraction", 5)),
         }
 
         for field in RgbMatrixOptionsBuilder.OPTIONAL_FIELDS:
             value = rgbmatrix_config.get(field)
             if value is not None:
-                normalized[field] = value
-
-        drop_privileges = rgbmatrix_config.get("drop_privileges")
-        if drop_privileges is not None:
-            normalized["drop_privileges"] = bool(drop_privileges)
+                if field == "brightness":
+                    normalized[field] = int(value)
+                elif field in RgbMatrixOptionsBuilder.INT_FIELDS:
+                    normalized[field] = int(value)
+                elif field in RgbMatrixOptionsBuilder.BOOL_FIELDS:
+                    normalized[field] = RgbMatrixOptionsBuilder._normalize_bool(value)
+                elif field in RgbMatrixOptionsBuilder.STRING_FIELDS:
+                    normalized[field] = str(value)
 
         return normalized
 
@@ -78,9 +138,6 @@ class RgbMatrixOptionsBuilder:
         for field in RgbMatrixOptionsBuilder.OPTIONAL_FIELDS:
             if field in rgbmatrix_config:
                 setattr(options, field, rgbmatrix_config[field])
-
-        if "drop_privileges" in rgbmatrix_config:
-            options.drop_privileges = rgbmatrix_config["drop_privileges"]
 
         return options
 

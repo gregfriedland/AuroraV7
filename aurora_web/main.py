@@ -6,6 +6,7 @@ pattern mode (server-generated frames from drawers).
 
 import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -300,9 +301,9 @@ browser_frame: np.ndarray | None = None
 browser_frame_lock = asyncio.Lock()
 
 
-def load_config(config_path: str = "aurora_web/config.yaml") -> dict:
+def load_config(config_path: str | None = None) -> dict:
     """Load configuration from YAML file."""
-    path = Path(config_path)
+    path = Path(config_path or os.environ.get("AURORA_CONFIG", "aurora_web/config.yaml"))
     if path.exists():
         with open(path) as f:
             return yaml.safe_load(f)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Aurora HUB75 CPU performance governor
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for governor in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$governor" ] && echo performance > "$governor"; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

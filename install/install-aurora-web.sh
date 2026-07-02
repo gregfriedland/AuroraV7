@@ -10,7 +10,8 @@ cd "$SCRIPT_DIR/.."
 echo "=== Aurora Web Installer ==="
 echo ""
 
-RGB_MATRIX_REPO="https://github.com/hzeller/rpi-rgb-led-matrix.git"
+# Override RGB_MATRIX_REPO to install a fork, e.g. the SPWM panel fork.
+RGB_MATRIX_REPO="${RGB_MATRIX_REPO:-https://github.com/hzeller/rpi-rgb-led-matrix.git}"
 RGB_MATRIX_DIR="${RGB_MATRIX_DIR:-$HOME/.local/src/rpi-rgb-led-matrix}"
 
 # Stop and remove old C++ service if it exists
@@ -26,7 +27,7 @@ fi
 echo ""
 echo "Installing system dependencies..."
 sudo apt-get update
-sudo apt-get install -y git python3-dev cython3 build-essential
+sudo apt-get install -y git python3-dev cython3 build-essential util-linux
 
 # Install uv if not present
 if ! command -v uv &> /dev/null; then
@@ -47,6 +48,7 @@ echo ""
 echo "Installing rpi-rgb-led-matrix Python bindings..."
 mkdir -p "$(dirname "$RGB_MATRIX_DIR")"
 if [ -d "$RGB_MATRIX_DIR/.git" ]; then
+    git -C "$RGB_MATRIX_DIR" remote set-url origin "$RGB_MATRIX_REPO"
     git -C "$RGB_MATRIX_DIR" fetch --depth 1 origin master
     git -C "$RGB_MATRIX_DIR" checkout master
     git -C "$RGB_MATRIX_DIR" reset --hard origin/master
@@ -60,6 +62,13 @@ echo ""
 echo "Installing systemd service..."
 sudo cp "$SCRIPT_DIR/aurora-web.service" /etc/systemd/system/
 sudo systemctl daemon-reload
+
+# Configure Raspberry Pi scheduling/CPU timing for direct HUB75 output. The
+# web/rendering process is started on cores 0-2 by aurora-web.service; core 3 is
+# isolated for the rpi-rgb-led-matrix refresh thread.
+echo ""
+echo "Configuring Raspberry Pi HUB75 timing settings..."
+"$SCRIPT_DIR/configure-pi-timing.sh"
 
 # Enable and start service
 sudo systemctl enable aurora-web
