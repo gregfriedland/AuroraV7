@@ -58,9 +58,18 @@ The PIO transport uses these rules:
 
 ## Measured Gates
 
-The RP1 DMA/Pio platform gate passed a 600-second continuous transfer at the
-default DMA threshold. Raising the threshold produced misleading throughput by
-dropping FIFO data and is not supported.
+The RP1 DMA/PIO platform gate passed a 600.041-second continuous transfer at
+the default DMA threshold while three OpenSSL SHA-256 workers saturated CPUs
+0-2 for 620 seconds. The PIO gate remained FIFO-priority 90 on isolated CPU 3
+and completed 13,112 transfers (27.50 GB) with zero transfer errors. Mean
+transfer time was 45.279 ms, worst transfer time was 46.126 ms against a 60 ms
+limit, and first-half/second-half drift was 1.000192. Raising the DMA threshold
+produced misleading throughput by dropping FIFO data and is not supported.
+
+This stress run also produced 44 Pi undervoltage detections and 44 recoveries,
+reached thermal throttling around 85-87 C, and still logged zero RP1 PIO/DMA
+kernel errors. That validates the transport under contention but separately
+demonstrates that the Pi needs a better power path and active cooling.
 
 The live encoder and transport produced these measurements on the Pi 5:
 
