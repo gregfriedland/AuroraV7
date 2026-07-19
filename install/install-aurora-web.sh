@@ -12,6 +12,7 @@ echo ""
 
 # Override RGB_MATRIX_REPO to install a fork, e.g. the SPWM panel fork.
 RGB_MATRIX_REPO="${RGB_MATRIX_REPO:-https://github.com/hzeller/rpi-rgb-led-matrix.git}"
+RGB_MATRIX_REF="${RGB_MATRIX_REF:-master}"
 RGB_MATRIX_DIR="${RGB_MATRIX_DIR:-$HOME/.local/src/rpi-rgb-led-matrix}"
 
 # Stop and remove old C++ service if it exists
@@ -49,30 +50,48 @@ echo "Installing rpi-rgb-led-matrix Python bindings..."
 mkdir -p "$(dirname "$RGB_MATRIX_DIR")"
 if [ -d "$RGB_MATRIX_DIR/.git" ]; then
     git -C "$RGB_MATRIX_DIR" remote set-url origin "$RGB_MATRIX_REPO"
-    git -C "$RGB_MATRIX_DIR" fetch --depth 1 origin master
-    git -C "$RGB_MATRIX_DIR" checkout master
-    git -C "$RGB_MATRIX_DIR" reset --hard origin/master
 else
-    git clone --depth 1 "$RGB_MATRIX_REPO" "$RGB_MATRIX_DIR"
+    git clone --no-checkout "$RGB_MATRIX_REPO" "$RGB_MATRIX_DIR"
 fi
-uv pip install "$RGB_MATRIX_DIR/bindings/python"
+git -C "$RGB_MATRIX_DIR" fetch --depth 1 origin "$RGB_MATRIX_REF"
+git -C "$RGB_MATRIX_DIR" checkout --detach FETCH_HEAD
+echo "Installed rpi-rgb-led-matrix commit $(git -C "$RGB_MATRIX_DIR" rev-parse HEAD)"
+if [ -f "$RGB_MATRIX_DIR/pyproject.toml" ] || [ -f "$RGB_MATRIX_DIR/setup.py" ]; then
+    RGB_MATRIX_PACKAGE_DIR="$RGB_MATRIX_DIR"
+elif [ -f "$RGB_MATRIX_DIR/bindings/python/pyproject.toml" ] || \
+     [ -f "$RGB_MATRIX_DIR/bindings/python/setup.py" ]; then
+    RGB_MATRIX_PACKAGE_DIR="$RGB_MATRIX_DIR/bindings/python"
+else
+    echo "No Python package metadata found in $RGB_MATRIX_DIR or bindings/python" >&2
+    exit 1
+fi
+uv pip install "$RGB_MATRIX_PACKAGE_DIR"
 
 # Copy service file
 echo ""
 echo "Installing systemd service..."
 sudo cp "$SCRIPT_DIR/aurora-web.service" /etc/systemd/system/
-sudo systemctl daemon-reload
 
 # Configure Raspberry Pi scheduling/CPU timing for direct HUB75 output. The
-# web/rendering process is started on cores 0-2 by aurora-web.service; core 3 is
-# isolated for the rpi-rgb-led-matrix refresh thread.
+# web/rendering process is restricted to cores 0-2 by aurora-web.service; core
+# 3 is isolated for the rpi-rgb-led-matrix FIFO refresh thread.
 echo ""
 echo "Configuring Raspberry Pi HUB75 timing settings..."
 "$SCRIPT_DIR/configure-pi-timing.sh"
 
+sudo systemd-analyze verify \
+    /etc/systemd/system/aurora-performance-governor.service \
+    /etc/systemd/system/aurora-web.service
+
 # Enable and start service
 sudo systemctl enable aurora-web
 sudo systemctl restart aurora-web
+
+ISOLATED_CPU="${AURORA_ISOLATED_CPU:-3}"
+if ! grep -Eq "(^| )isolcpus=${ISOLATED_CPU}( |$)" /proc/cmdline; then
+    echo ""
+    echo "CPU $ISOLATED_CPU isolation was installed but is not active yet; reboot required."
+fi
 
 echo ""
 echo "=== Aurora Web installed! ==="

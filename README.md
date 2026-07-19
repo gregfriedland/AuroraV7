@@ -93,7 +93,7 @@ AURORA_CONFIG=config/hub75-30-panel-rgbmatrix.yaml uv run uvicorn aurora_web.mai
 
 The Raspberry Pi systemd install also applies HUB75 timing isolation:
 
-- starts Aurora under `taskset -c 0-2`, keeping normal web/rendering work off CPU 3
+- uses systemd `CPUAffinity=0 1 2`, keeping normal web/rendering work off CPU 3
 - adds `isolcpus=3 nohz_full=3 rcu_nocbs=3` to the Pi boot command line
 - grants `CAP_SYS_NICE` so `rpi-rgb-led-matrix` can raise its refresh-thread priority
 - enables `aurora-performance-governor.service` to keep CPU frequency scaling in `performance`
@@ -105,6 +105,19 @@ sudo ./install/configure-pi-timing.sh
 ```
 
 Reboot after the first run so the isolated CPU boot options take effect.
+
+For the FM6373C SPWM wall, pin the PIO fork commit instead of installing a
+moving default branch:
+
+```bash
+RGB_MATRIX_REPO=<fork-or-local-bundle> \
+RGB_MATRIX_REF=54eaf2705a55ac1f215a897432dadef26ecfed8a \
+RGB_MATRIX_DIR="$HOME/.local/src/rpi-rgb-led-matrix-spwm-pio" \
+./install/install-aurora-web.sh
+```
+
+`RGB_MATRIX_REF` is checked out detached, so reinstalling uses the requested
+branch, tag, or commit rather than silently resetting to `master`.
 
 ## Running
 

@@ -28,8 +28,8 @@ faster.
 
 Maintain the RP1 PIO SPWM implementation on the
 `spwm-rp1-pio-dma` branch of the local
-`rpi-rgb-led-matrix_pwm_experiment` fork at commit `ebea7f0`. Select it
-explicitly with:
+`rpi-rgb-led-matrix_pwm_experiment` fork at commit
+`54eaf2705a55ac1f215a897432dadef26ecfed8a`. Select it explicitly with:
 
 ```text
 --led-panel-type=fm6373
@@ -83,9 +83,30 @@ by about 5.64x. Pulse conservation, repeated-run boundaries, fused/generic
 encoder equivalence, unsafe-tail rejection, and all DMA alignment residues are
 covered by `utils/rp1-spwm-encoder-test`.
 
-The logical 3 x 12 benchmark proves command sizing, DMA alignment, and timing,
-but it is not physical full-wall validation. Physical 12-panel and 3 x 12 tests
-remain required.
+A physical 12-panel chain completed 1,884 fade frames at 25% brightness with a
+56.423 ms mean and 57.069 ms worst transfer. The transport reported no DMA
+failure, but visual confirmation of smoothness, flashes, row corruption, and
+tail-panel behavior remains pending. The logical 3 x 12 benchmark proves
+command sizing, DMA alignment, and timing, but physical 3 x 12 validation still
+requires all three chains to be connected.
+
+The fork's Python wheel was built and imported on the Pi from the pinned commit.
+Its CMake source list includes all RP1 backends and enforces no undefined native
+symbols; the binding uses Pillow's public RGB byte export rather than its
+private `Imaging.h` ABI. Aurora can set `panel_type=fm6373`,
+`spwm_row_address_type=0`, and `rp1_pio=1` through `RGBMatrixOptions`.
+
+After reboot, the bounded Aurora/Pillow fade test completed on both tested
+geometries at 25% brightness:
+
+| Physical geometry | Generated fade frames | PIO transfers | Mean transfer | Worst transfer |
+| --- | ---: | ---: | ---: | ---: |
+| 2 panels, chain 1 | 1,441 | 7,206 | 9.701 ms | 9.795 ms |
+| 12 panels, chain 1 | 1,458 | 1,580 | 56.381 ms | 56.912 ms |
+
+Both two-minute runs exited normally and blanked the panels. These measurements
+validate the Python data path and native transport; visual correctness remains
+a separate observer gate.
 
 ## Operational Constraints
 
