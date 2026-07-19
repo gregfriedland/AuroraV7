@@ -108,6 +108,14 @@ Both two-minute runs exited normally and blanked the panels. These measurements
 validate the Python data path and native transport; visual correctness remains
 a separate observer gate.
 
+The Python binding also captured a black 3 x 12 frame through the live encoder.
+Expanding its repeat commands produced 799,769 flat commands and 799,760 DCLK
+pulses with SHA-256
+`ac151b805535e4c9878ad9d705adf0cb8b326e782801fed58ee77aa37d8b24af`,
+byte-for-byte identical to the native 3 x 12 golden capture. This proves native
+and Python waveform generation are equivalent for the full logical geometry;
+it does not replace observing three physically connected chains.
+
 ## Operational Constraints
 
 - A 3 x 12 wall cannot receive 60 complete 16-bit SPWM uploads per second from
