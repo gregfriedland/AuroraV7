@@ -1,0 +1,116 @@
+# ADR 0010: RP1 PIO Transport for FM6373C SPWM Panels
+
+**Status:** Proposed  
+**Date:** 2026-07-19
+
+## Context
+
+ADRs 0008 and 0009 established a working FM6373-compatible profile for the
+128 x 64 panels marked `6373C + 32019`, but the Raspberry Pi 5 RP1 RIO path
+uses a CPU core continuously and has shown periodic whole-chain flicker on
+long SPWM chains. The conventional non-SPWM driver became stable after CPU 3
+was isolated, which made the SPWM frame generator and transport the remaining
+scaling problem.
+
+The FM6373C datasheet specifies a maximum DCLK frequency of 15 MHz. A complete
+three-chain, twelve-panels-per-chain upload contains 799,760 DCLK pulses because
+the panel protocol shifts 16-bit grayscale words even when Aurora uses fewer
+effective PWM bits. This creates a physical upper bound of about 18.75 complete
+uploads per second before command and frame overhead.
+
+The upstream RP1 PIO userspace API is synchronous and copies each submission
+through kernel DMA bounce buffers; it does not expose a mapped or zero-copy
+buffer. Sending one 32-bit GPIO state for every DCLK pulse therefore takes
+about 67 ms for the 3 x 12 geometry even when PIO instruction execution is
+faster.
+
+## Decision
+
+Maintain the RP1 PIO SPWM implementation on the
+`spwm-rp1-pio-dma` branch of the local
+`rpi-rgb-led-matrix_pwm_experiment` fork at commit `ebea7f0`. Select it
+explicitly with:
+
+```text
+--led-panel-type=fm6373
+--led-spwm-row-addr-type=0
+--led-rp1-pio=1
+```
+
+Keep `--led-rp1-pio=0` as the known RIO rollback. PIO mode currently supports
+only the `regular` hardware mapping and requires `/dev/pio0`.
+
+The PIO transport uses these rules:
+
+- Build each SPWM frame in a producer-owned command vector while the previous
+  vector is transferred by a worker thread.
+- Store the GPIO state in command bits 0-27, a DCLK pulse flag in bit 28, and
+  zero to seven additional identical pulses in bits 29-31.
+- End every frame with a pulse-free, OE-high blank command and pad that blank
+  command until the DMA word count is divisible by four.
+- Use a 4 MiB DMA buffer so the worst-case 3 x 12 command frame is submitted as
+  one aligned buffer. Abort and blank the outputs after a transfer failure.
+- Decode repeated pulses with a constant seven PIO cycles high and seven cycles
+  low. RP1 PIO runs at 200 MHz, producing a 14.29 MHz DCLK that remains below
+  the FM6373C 15 MHz maximum.
+- Keep Aurora web/rendering work on CPUs 0-2 through the existing service setup,
+  with matrix refresh work pinned to isolated CPU 3 at FIFO priority.
+
+## Measured Gates
+
+The RP1 DMA/Pio platform gate passed a 600-second continuous transfer at the
+default DMA threshold. Raising the threshold produced misleading throughput by
+dropping FIFO data and is not supported.
+
+The live encoder and transport produced these measurements on the Pi 5:
+
+| Geometry | Encoded commands | Logical pulses | Mean transfer | Worst transfer |
+| --- | ---: | ---: | ---: | ---: |
+| 2 x 128 x 64, one chain | 19,451 | 137,488 | 9.70 ms | 9.84 ms |
+| 3 chains x 12 panels, logical test | 110,331 | 799,760 | 56.46 ms | 56.99 ms |
+
+The 3 x 12 black frame compresses by about 7.25x; a square test frame compresses
+by about 5.64x. Pulse conservation, repeated-run boundaries, fused/generic
+encoder equivalence, unsafe-tail rejection, and all DMA alignment residues are
+covered by `utils/rp1-spwm-encoder-test`.
+
+The logical 3 x 12 benchmark proves command sizing, DMA alignment, and timing,
+but it is not physical full-wall validation. Physical 12-panel and 3 x 12 tests
+remain required.
+
+## Operational Constraints
+
+- A 3 x 12 wall cannot receive 60 complete 16-bit SPWM uploads per second from
+  one controller without exceeding the FM6373C DCLK limit. The expected ceiling
+  is approximately 17-18 updates per second after protocol overhead.
+- The panel IC continues its internal PWM scan between uploads, so upload rate
+  and visible panel scan flicker are different concerns. Physical testing must
+  still check animation smoothness, whole-frame flashes, row corruption, and
+  ghosting.
+- The Pi logged intermittent undervoltage events during testing. Stabilize the
+  Pi power path before attributing a coincident flash to the PIO transport.
+- The active-3 adapter must still route HUB75E to pin 8 with pin 4 grounded, as
+  established in ADRs 0008 and 0009.
+
+## Validation Sequence
+
+1. Confirm the two-panel fade is visually correct at 25% brightness.
+2. Run the same fade on one physical 12-panel chain and compare frame cadence,
+   whole-chain flashes, and tail-panel corruption.
+3. Connect all three 12-panel chains and repeat at no more than 25% brightness
+   until the wall power system is sized for higher output.
+4. Run Aurora through its Python binding with `rp1_pio: 1` and confirm that the
+   native and Python paths produce the same output.
+5. Only after those gates pass, pin the fork commit and change the production
+   wall config from `rp1_pio: 0` to `rp1_pio: 1`.
+
+## Consequences
+
+- RP1 PIO removes Linux scheduling from individual GPIO edges and reduces the
+  refresh worker to command generation plus DMA submission.
+- Frame transfer time now follows the FM6373C clock limit rather than kernel
+  jitter, but the single-controller full-wall update ceiling is below Aurora's
+  current 35 fps render target.
+- If 17-18 updates per second is not visually adequate, the next architecture
+  step is multiple synchronized controllers or a receiver-card system, not an
+  out-of-spec DCLK increase.
