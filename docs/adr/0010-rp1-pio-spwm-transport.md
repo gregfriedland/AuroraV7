@@ -107,6 +107,20 @@ had a 55.964 ms mean transfer time. The worst temporal frames were spatially
 uniform, with no horizontal update boundary visible in the rectified panel
 crop.
 
+Low-brightness validation used a 64-second black-to-green-to-black fade at 10%
+matrix brightness. The original whole-frame integer quantization produced a
+99th-percentile temporal top/bottom mismatch of 2.745 camera levels and a
+3.201-level whole-panel frame jump during the final ten seconds of the descent.
+Temporal dithering was rejected because alternating whole-frame values increased
+shimmer. The accepted fade uses a deterministic 128-level spatial threshold
+pattern aligned to each 128-pixel panel. Every panel row contains every threshold
+exactly once, so fractional values cannot favor one row. All 127 fractional
+cutoffs pass that row-balance invariant. The final no-flag camera run reduced the
+top/bottom mismatch to 1.343 and the whole-panel jump to 2.155; its worst frames
+showed no visible horizontal boundary. The diagnostic fade now defaults to this
+spatial mode and provides `--no-color-dither` and `--temporal-color-dither` only
+for comparisons.
+
 The FM6363-style three-clock `LE` hypothesis did not provide a global frame
 commit for these FM6373C panels. Injecting it every approximately five seconds
 created a matching whole-wall flicker, and injecting it after every upload
