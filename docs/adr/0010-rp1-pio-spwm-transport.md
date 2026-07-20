@@ -29,7 +29,7 @@ faster.
 Maintain the RP1 PIO SPWM implementation on the
 `spwm-rp1-pio-dma` branch of the local
 `rpi-rgb-led-matrix_pwm_experiment` fork at commit
-`54eaf2705a55ac1f215a897432dadef26ecfed8a`. Select it explicitly with:
+`c8657616ca4ac3c2876055c152099edd0ce5e0bd`. Select it explicitly with:
 
 ```text
 --led-panel-type=fm6373
@@ -39,6 +39,12 @@ Maintain the RP1 PIO SPWM implementation on the
 
 Keep `--led-rp1-pio=0` as the known RIO rollback. PIO mode currently supports
 only the `regular` hardware mapping and requires `/dev/pio0`.
+
+In RP1 PIO mode, emit the FM6373 startup/register sequence once when the panel
+profile is configured, not before every framebuffer upload. Replaying startup
+commands during animation caused visible whole-panel flashes and partial-frame
+bands. `SPWM_INIT_SEQUENCE_ONCE=0` remains a recovery and protocol-diagnostic
+override; it is not the normal animation setting.
 
 The PIO transport uses these rules:
 
@@ -90,6 +96,23 @@ tail-panel behavior remains pending. The logical 3 x 12 benchmark proves
 command sizing, DMA alignment, and timing, but physical 3 x 12 validation still
 requires all three chains to be connected.
 
+Camera A/B validation on 2026-07-19 identified repeated startup commands as the
+12-panel fade artifact. A 30 fps FaceTime-camera recording measured the 99th
+percentile absolute frame-to-frame panel-brightness change at 106.938 camera
+levels when the full init sequence ran before every upload. The same fade with
+init emitted once measured 1.438 levels, comparable to the static-red control at
+1.279 levels. After making init-once the RP1 PIO default, a no-environment-flag
+repeat measured 1.393 levels, completed 1,247 transfers with zero failures, and
+had a 55.964 ms mean transfer time. The worst temporal frames were spatially
+uniform, with no horizontal update boundary visible in the rectified panel
+crop.
+
+The FM6363-style three-clock `LE` hypothesis did not provide a global frame
+commit for these FM6373C panels. Injecting it every approximately five seconds
+created a matching whole-wall flicker, and injecting it after every upload
+blanked visible output until the normal startup sequence was replayed. Do not
+use that pulse as frame synchronization without an FM6373C command definition.
+
 The fork's Python wheel was built and imported on the Pi from the pinned commit.
 Its CMake source list includes all RP1 backends and enforces no undefined native
 symbols; the binding uses Pillow's public RGB byte export rather than its
@@ -125,6 +148,8 @@ it does not replace observing three physically connected chains.
   and visible panel scan flicker are different concerns. Physical testing must
   still check animation smoothness, whole-frame flashes, row corruption, and
   ghosting.
+- Replaying the FM6373 startup sequence per upload is not a refresh mechanism;
+  keep the RP1 PIO init-once default for animation.
 - The Pi logged intermittent undervoltage events during testing. Stabilize the
   Pi power path before attributing a coincident flash to the PIO transport.
 - The active-3 adapter must still route HUB75E to pin 8 with pin 4 grounded, as
