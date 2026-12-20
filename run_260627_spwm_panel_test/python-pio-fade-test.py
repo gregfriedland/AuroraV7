@@ -26,6 +26,7 @@ class PioFadeTest:
         spatial_color_dither: bool,
         frame_sync_probe: bool,
         fade_cycle_seconds: float,
+        pixel_mapper: str = "",
     ):
         if not 1 <= brightness <= 50:
             raise ValueError("brightness must remain between 1 and 50 percent")
@@ -42,8 +43,29 @@ class PioFadeTest:
         if fade_cycle_seconds <= 0:
             raise ValueError("fade cycle must be positive")
         self.fade_cycle_seconds = fade_cycle_seconds
+        self.pixel_mapper = pixel_mapper
         self.dither_error = [0.0, 0.0, 0.0]
         self.stopping = False
+
+    @staticmethod
+    def wall_mapper(rotate_even_rows: bool = False) -> str:
+        """Map three ten-panel chains onto the 640x384 wall.
+
+        Args:
+            rotate_even_rows: Whether physical rows 2, 4, and 6 are
+                mounted upside down, independently of cable direction.
+
+        Returns:
+            Native Remap configuration in chain/panel order.
+        """
+        tiles = []
+        for chain in range(3):
+            for panel in range(10):
+                row = chain * 2 + panel // 5
+                column = 4 - panel if panel < 5 else panel - 5
+                orientation = "s" if rotate_even_rows and row % 2 else "n"
+                tiles.append(f"{column * 128},{row * 64}{orientation}")
+        return "Remap:640,384|" + "|".join(tiles)
 
     def stop(self, _signum: int, _frame: object) -> None:
         self.stopping = True
@@ -85,7 +107,7 @@ class PioFadeTest:
                 cutoff = fraction * 128.0
                 rows = []
                 for y in range(height):
-                    row_xor = (y * 53) & 127
+                    row_xor = ((y % 64) * 53) & 127
                     pattern = bytes(
                         255
                         if self.DITHER_THRESHOLDS[x ^ row_xor] < cutoff
@@ -105,6 +127,7 @@ class PioFadeTest:
         options.chain_length = self.chain_length
         options.parallel = self.parallel
         options.hardware_mapping = "regular"
+        options.pixel_mapper_config = self.pixel_mapper
         options.gpio_slowdown = 0
         options.brightness = self.brightness
         options.pwm_bits = 11
@@ -117,8 +140,7 @@ class PioFadeTest:
 
         matrix = RGBMatrix(options=options)
         canvas = matrix.CreateFrameCanvas()
-        width = 128 * self.chain_length
-        height = 64 * self.parallel
+        width, height = canvas.width, canvas.height
         probe_colors = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255))
         fade_color = (0, 255, 0)
         started = time.monotonic()
@@ -192,7 +214,21 @@ if __name__ == "__main__":
     parser.set_defaults(color_dither="spatial")
     parser.add_argument("--frame-sync-probe", action="store_true")
     parser.add_argument("--fade-cycle-seconds", type=float, default=64.0)
+    parser.add_argument(
+        "--wall-5x6", action="store_true",
+        help="Use three ten-panel serpentine chains, starting at top right",
+    )
+    parser.add_argument(
+        "--rotate-even-rows", action="store_true",
+        help="With --wall-5x6, rotate physical rows 2, 4, and 6 by 180 degrees",
+    )
     args = parser.parse_args()
+    if args.rotate_even_rows and not args.wall_5x6:
+        parser.error("--rotate-even-rows requires --wall-5x6")
+    pixel_mapper = ""
+    if args.wall_5x6:
+        args.chain, args.parallel = 10, 3
+        pixel_mapper = PioFadeTest.wall_mapper(args.rotate_even_rows)
 
     static_color = None
     if args.static_color is not None:
@@ -212,6 +248,7 @@ if __name__ == "__main__":
         args.color_dither == "spatial",
         args.frame_sync_probe,
         args.fade_cycle_seconds,
+        pixel_mapper=pixel_mapper,
     )
     signal.signal(signal.SIGINT, test.stop)
     signal.signal(signal.SIGTERM, test.stop)
